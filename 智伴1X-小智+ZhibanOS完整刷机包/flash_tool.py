@@ -113,16 +113,25 @@ def adb_push_retry(local_path, remote_path, serial, timeout=90, retries=3):
     return False, out.strip()
 
 
-def list_adb_devices():
-    code, out = adb(["devices"], timeout=15)
+def list_adb_devices_detail():
+    code, out = adb(["devices", "-l"], timeout=15)
     if code != 0:
         return []
     res = []
     for line in out.splitlines()[1:]:
         parts = line.split()
         if len(parts) >= 2 and parts[1] == "device":
-            res.append(parts[0])
+            model = ""
+            for token in parts[2:]:
+                if token.startswith("model:"):
+                    model = token.split(":", 1)[1]
+                    break
+            res.append((parts[0], model))
     return res
+
+
+def list_adb_devices():
+    return [s for s, _ in list_adb_devices_detail()]
 
 
 def get_device_mac(serial):
@@ -146,24 +155,51 @@ def get_device_ip(serial):
     return out.strip().splitlines()[0].strip() if out.strip() else ""
 
 
-def pick_single_device():
+def pick_single_device(serial=None):
     if not require_adb():
         return None
-    devs = list_adb_devices()
-    if not devs:
+    details = list_adb_devices_detail()
+    if not details:
         log("\n[×] 未检测到智伴机器人！请按以下清单检查：")
         log("  1. 机器人已开机（屏幕点亮）并用【支持数据传输】的 Micro-USB 线连上电脑（纯充电线不行）")
         log("  2. 尝试更换电脑背后的 USB 2.0 接口，或重新拔插数据线")
         log("  3. 若仍未识别，可先关闭其他手机助手软件，重新运行本工具自动重启 ADB 服务")
         adb(["kill-server"], timeout=10)
         adb(["start-server"], timeout=15)
-        devs = list_adb_devices()
-    if not devs:
+        details = list_adb_devices_detail()
+    if not details:
         return None
-    if len(devs) > 1 and len(set(devs)) < len(devs):
+
+    online_serials = [s for s, _ in details]
+    if serial:
+        if serial in online_serials:
+            return serial
+        log(f"[×] 指定的设备 {serial} 不在线！当前在线设备:")
+        for s, m in details:
+            log(f"    - {s} (model:{m or 'unknown'})")
+        return None
+
+    if len(details) > 1 and len(set(online_serials)) < len(online_serials):
         log("[!] 检测到多台智伴 1X 共用同一 ADB 序列号，请一次只插 1 台机器人！")
         return None
-    return devs[0]
+
+    if len(details) == 1:
+        return details[0][0]
+
+    gs705b = [s for s, m in details if m == "GS705B"]
+    if len(gs705b) == 1:
+        log(f"[i] 检测到多台 ADB 设备，已自动选中智伴 1X (model:GS705B): {gs705b[0]}")
+        return gs705b[0]
+    if len(gs705b) > 1:
+        log("[!] 检测到多台智伴 1X (model:GS705B)，请使用 --serial 指定目标设备，或一次只插 1 台：")
+        for s in gs705b:
+            log(f"    - {s}")
+        return None
+
+    log("[×] 检测到多台未知 ADB 设备，且未发现 model:GS705B。为避免误刷手机，请使用 --serial 指定设备或拔掉其他设备：")
+    for s, m in details:
+        log(f"    - {s} (model:{m or 'unknown'})")
+    return None
 
 
 RUN_UI_SH = """#!/bin/sh
@@ -212,6 +248,13 @@ fi
 BOOT_WATCHDOG_SH = """#!/bin/sh
 # 禁用短命自动回退，防止正常重启调试时误清 test.sh / sair / xwebd
 touch /var/upgrade/.boot_alive_marker 2>/dev/null
+exit 0
+"""
+
+REBOOT_GUARD_SH = """#!/bin/sh
+# 拦截原厂 manager 因 smart_player 连不上原版 sair 触发的软看门狗误重启
+# 主动重启（ZhibanOS / adb reboot）均直接调用 /sbin/reboot，不受影响
+echo "$(cat /proc/uptime 2>/dev/null | awk '{print $1}') blocked manager soft-watchdog reboot (ppid=$PPID)" > /tmp/blocked_reboot.log 2>/dev/null
 exit 0
 """
 
@@ -391,6 +434,7 @@ def flash_one(serial, wifi_ssid=None, wifi_psk="", keep_identity=False, no_reboo
         "test.sh": TEST_SH,
         "boot_watchdog.sh": BOOT_WATCHDOG_SH,
         "prewifi.sh": PREWIFI_SH,
+        "reboot": REBOOT_GUARD_SH,
     }
     for fname, content in scripts.items():
         ok, err = push_text_file(content, f"{UPGRADE}/{fname}", serial)
@@ -399,7 +443,7 @@ def flash_one(serial, wifi_ssid=None, wifi_psk="", keep_identity=False, no_reboo
 
     clean_cmd = (
         f"chmod 755 {UPGRADE}/run_ui.sh {UPGRADE}/boot_ui.sh {UPGRADE}/test.sh "
-        f"{UPGRADE}/boot_watchdog.sh {UPGRADE}/prewifi.sh; "
+        f"{UPGRADE}/boot_watchdog.sh {UPGRADE}/prewifi.sh {UPGRADE}/reboot; "
         f"touch {UPGRADE}/.boot_alive_marker; echo 0 > {UPGRADE}/.boot_crash_count; "
         f"rm -f {UPGRADE}/xiaozhi.log {UPGRADE}/xwebd.log {UPGRADE}/crash.log {UPGRADE}/sair.pid"
     )
@@ -426,7 +470,7 @@ def flash_one(serial, wifi_ssid=None, wifi_psk="", keep_identity=False, no_reboo
         adb_shell("sync", serial=serial)
         log(f"{tag} 5/5 自检 PASS，已完成刷写（未自动重启，耗时 {time.time() - t0:.1f}s）")
     else:
-        adb_shell("sync && reboot", serial=serial, timeout=10)
+        adb_shell("sync && /sbin/reboot", serial=serial, timeout=10)
         log(f"{tag} 5/5 自检 PASS！机器人正在重启（耗时 {time.time() - t0:.1f}s）")
         log("    提示：重启后约 25 秒进入 ZhibanOS 新桌面，刚开机前 25 秒为触屏防误触保护期。")
     return True, "OK"
@@ -457,7 +501,7 @@ def update_ui_only(serial):
     _, test_out = adb_shell(f"{UPGRADE}/zhiban_ui --test", serial=serial, timeout=30)
     if "SELF_TEST: PASS" not in test_out:
         return False, f"自检未通过: {test_out.strip()[-160:]}"
-    adb_shell("sync && reboot", serial=serial, timeout=10)
+    adb_shell("sync && /sbin/reboot", serial=serial, timeout=10)
     log(f"[{mac}] 更新完成，机器人正在重启！")
     return True, "OK"
 
@@ -497,11 +541,11 @@ def restore_factory(serial):
     log(f"\n[{mac}] 正在一键卸载小智与 ZhibanOS，恢复原厂系统...")
     adb_shell("killall mp_cli zhiban_ui xwebd 2>/dev/null", serial=serial)
     adb_shell(
-        f"rm -rf {UPGRADE}/zhiban_ui {UPGRADE}/mp_cli {UPGRADE}/webapp "
+        f"rm -rf {UPGRADE}/zhiban_ui {UPGRADE}/mp_cli {UPGRADE}/mp_cli.real {UPGRADE}/reboot {UPGRADE}/webapp "
         f"{UPGRADE}/run_ui.sh {UPGRADE}/boot_ui.sh {UPGRADE}/prewifi.sh {UPGRADE}/prewifi.conf "
         f"{UPGRADE}/xwebd {UPGRADE}/sair {UPGRADE}/sair_backup {UPGRADE}/test.sh "
         f"{UPGRADE}/boot_watchdog.sh {UPGRADE}/xwplug-* {UPGRADE}/.client_id {UPGRADE}/.ws_config "
-        f"{UPGRADE}/.mcp_endpoint {UPGRADE}/xiaozhi.log {UPGRADE}/xwebd.log; sync && reboot",
+        f"{UPGRADE}/.mcp_endpoint {UPGRADE}/xiaozhi.log {UPGRADE}/xwebd.log; sync && /sbin/reboot",
         serial=serial,
         timeout=15,
     )
@@ -592,7 +636,7 @@ def interactive_menu():
             if ok:
                 log(f"[✓] 已写入预置 WiFi ({ssid})。是否立即重启机器人使其生效？(y/N)")
                 if input().strip().lower() == "y":
-                    adb_shell("reboot", serial=serial, timeout=10)
+                    adb_shell("/sbin/reboot", serial=serial, timeout=10)
             else:
                 log(f"[×] {msg}")
         elif choice == "4":
@@ -621,6 +665,7 @@ def main():
     p.add_argument("cmd", nargs="?", default="menu",
                    choices=["menu", "flash", "codes", "ui-only", "watch", "restore"],
                    help="运行模式（默认进入中文交互菜单）")
+    p.add_argument("--serial", help="可选：指定目标设备的 ADB 序列号")
     p.add_argument("--ssid", help="可选：写入预置 2.4G WiFi 名称")
     p.add_argument("--psk", default="", help="可选：写入预置 2.4G WiFi 密码")
     p.add_argument("--keep-identity", action="store_true", help="刷机时保留原小智身份(.client_id)")
@@ -630,7 +675,7 @@ def main():
     if args.cmd == "menu":
         interactive_menu()
     elif args.cmd == "flash":
-        serial = pick_single_device()
+        serial = pick_single_device(serial=args.serial)
         if not serial:
             sys.exit(1)
         ok, msg = flash_one(serial, wifi_ssid=args.ssid, wifi_psk=args.psk,
@@ -639,12 +684,12 @@ def main():
             log(f"[×] 刷机失败: {msg}")
             sys.exit(1)
     elif args.cmd == "codes":
-        serial = pick_single_device()
+        serial = pick_single_device(serial=args.serial)
         if not serial:
             sys.exit(1)
         inspect_one(serial)
     elif args.cmd == "ui-only":
-        serial = pick_single_device()
+        serial = pick_single_device(serial=args.serial)
         if not serial:
             sys.exit(1)
         ok, msg = update_ui_only(serial)
@@ -654,7 +699,7 @@ def main():
     elif args.cmd == "watch":
         run_watch_flash(wifi_ssid=args.ssid, wifi_psk=args.psk)
     elif args.cmd == "restore":
-        serial = pick_single_device()
+        serial = pick_single_device(serial=args.serial)
         if not serial:
             sys.exit(1)
         restore_factory(serial)

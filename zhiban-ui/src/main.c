@@ -25,9 +25,20 @@
 #define BATTERY_CAP          "/sys/class/power_supply/battery/capacity"
 #define BATTERY_STATUS       "/sys/class/power_supply/battery/status"
 
+#define HW_KEY_ESC    1
 #define HW_KEY_BACK   30
 #define HW_KEY_HOME   102
+#define HW_KEY_VOLDN  114
+#define HW_KEY_VOLUP  115
+#define HW_KEY_BACK2  158
 #define HW_KEY_RECORD 167
+
+static int g_vol_osd_val = 0;
+static uint64_t g_vol_osd_until_ms = 0;
+
+static inline int is_hw_back_key(int code) {
+    return code == HW_KEY_BACK || code == HW_KEY_BACK2 || code == HW_KEY_ESC;
+}
 
 static volatile sig_atomic_t g_sig_exit = 0;
 static uint64_t g_ui_start_ms = 0;      /* 本进程启动时刻，用于开机触摸保护窗口 */
@@ -282,11 +293,17 @@ static int g_hold_key_down = 0;
 static uint64_t g_hold_key_start = 0;
 
 static void pause_native_launcher(void) {
-    system("/var/upgrade/mp_cli pause_launcher >/dev/null 2>&1");
+    const char *env = getenv("ZB_PAUSE_LAUNCHER");
+    if (env && strcmp(env, "1") == 0) {
+        system("/var/upgrade/mp_cli pause_launcher >/dev/null 2>&1");
+    }
 }
 
 static void resume_native_launcher(void) {
-    system("/var/upgrade/mp_cli resume_launcher >/dev/null 2>&1");
+    const char *env = getenv("ZB_PAUSE_LAUNCHER");
+    if (env && strcmp(env, "1") == 0) {
+        system("/var/upgrade/mp_cli resume_launcher >/dev/null 2>&1");
+    }
 }
 
 static void enter_standby(AppState *st);
@@ -1270,7 +1287,7 @@ int main(int argc, char **argv) {
                         }
                     }
                 } else if (evs[i].type == TOUCH_KEY_DOWN &&
-                           (evs[i].key_code == HW_KEY_HOME || evs[i].key_code == HW_KEY_BACK)) {
+                           (evs[i].key_code == HW_KEY_HOME || is_hw_back_key(evs[i].key_code))) {
                     if (g_hold_key_down != evs[i].key_code) {
                         g_hold_key_down = evs[i].key_code;
                         g_hold_key_start = st.now_ms;
@@ -1327,6 +1344,10 @@ int main(int argc, char **argv) {
             prev_screen = st.screen;
         }
 
+        if (g_vol_osd_until_ms > 0 && st.now_ms >= g_vol_osd_until_ms) {
+            g_vol_osd_until_ms = 0;
+            st.need_redraw = 1;
+        }
         if (voice_hud_tick(st.now_ms)) {
             st.need_redraw = 1;
         }
@@ -1366,10 +1387,21 @@ int main(int argc, char **argv) {
                     voice_hud_on_hw_button(st.now_ms);
                     st.need_redraw = 1;
                     continue;
-                } else if (evs[i].key_code == HW_KEY_HOME || evs[i].key_code == HW_KEY_BACK) {
+                } else if (evs[i].key_code == HW_KEY_VOLUP || evs[i].key_code == HW_KEY_VOLDN) {
+                    int vol = settings_get_vol();
+                    int delta = (evs[i].key_code == HW_KEY_VOLUP) ? 4 : -4;
+                    vol += delta;
+                    if (vol < 0) vol = 0;
+                    if (vol > 40) vol = 40;
+                    settings_set_vol(vol);
+                    g_vol_osd_val = settings_get_vol();
+                    g_vol_osd_until_ms = st.now_ms + 1800;
+                    st.need_redraw = 1;
+                    continue;
+                } else if (evs[i].key_code == HW_KEY_HOME || is_hw_back_key(evs[i].key_code)) {
                     if (voice_hud_is_active()) {
                         voice_hud_trigger_abort();
-                    } else if (evs[i].key_code == HW_KEY_BACK && zen_fullscreen_active()) {
+                    } else if (is_hw_back_key(evs[i].key_code) && zen_fullscreen_active()) {
                         /* In ambient mode Back restores the controls, it does not leave the player */
                         zen_exit_fullscreen();
                         st.need_redraw = 1;
@@ -1497,6 +1529,27 @@ int main(int argc, char **argv) {
             }
             clock_alarm_render_overlay(&st);
             elder_med_render_overlay(&st);
+            if (g_vol_osd_until_ms > 0) {
+                if (st.now_ms < g_vol_osd_until_ms) {
+                    int w = gfx_width();
+                    int bw = 280, bh = 58;
+                    int bx = (w - bw) / 2, by = TOPBAR_H + 14;
+                    gfx_fill_round_rect_alpha(bx, by, bw, bh, 14, COL_CARD, 232);
+                    gfx_stroke_round_rect(bx, by, bw, bh, 14, 1, COL_CYAN);
+                    char vbuf[32];
+                    int pct = (g_vol_osd_val * 100 + 20) / 40;
+                    snprintf(vbuf, sizeof(vbuf), "音量 %d%%", pct);
+                    gfx_draw_text_centered((Rect){bx, by + 6, bw, 28}, vbuf, 20, COL_TEXT);
+                    int bar_x = bx + 20, bar_y = by + 38, bar_w = bw - 40, bar_h = 8;
+                    gfx_fill_round_rect(bar_x, bar_y, bar_w, bar_h, 4, COL_BAR);
+                    int fill_w = (bar_w * g_vol_osd_val) / 40;
+                    if (fill_w > 0) {
+                        gfx_fill_round_rect(bar_x, bar_y, fill_w, bar_h, 4, COL_CYAN);
+                    }
+                } else {
+                    g_vol_osd_until_ms = 0;
+                }
+            }
             int down = 0, tx = 0, ty = 0;
             touch_get_state(&down, &tx, &ty);
             if (down) {

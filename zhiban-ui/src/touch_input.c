@@ -7,11 +7,31 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <time.h>
 #include <unistd.h>
 
 #define PHYS_W 480
 #define PHYS_H 800
 #define SWIPE_THRESHOLD 72
+#define EV2_KEY_DEBOUNCE_MS 180
+
+static uint64_t g_ev2_last_down_ms[256] = {0};
+
+static uint64_t touch_monotonic_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000ULL + (uint64_t)(ts.tv_nsec / 1000000ULL);
+}
+
+static int is_ev2_allowed_key(int code) {
+    return code == 102 /* KEY_HOME */ ||
+           code == 30  /* KEY_A (返回) */ ||
+           code == 158 /* KEY_BACK */ ||
+           code == 1   /* KEY_ESC */ ||
+           code == 114 /* KEY_VOLUMEDOWN */ ||
+           code == 115 /* KEY_VOLUMEUP */ ||
+           code == 167 /* KEY_RECORD */;
+}
 
 static int g_fd = -1;
 static int g_key_fd = -1;  /* 真机侧键（atc260x_onoff kbd），与触摸的虚拟键盘分开读 */
@@ -269,15 +289,19 @@ int touch_poll(TouchEvent *out_events, int max_events) {
                 } else if (ev.value == 0 && g_is_down) {
                     g_pending_up = 1;
                 }
-            } else if (ev.code == KEY_HOME || ev.code == KEY_A) {
-                /* goodix-ts 上的电容主页键(102)与返回键(30)，屏蔽 value==2 连续重复事件以免重置长按计时 */
+            } else if (is_ev2_allowed_key(ev.code)) {
+                /* goodix-ts 上的功能按键 (102/30/158/1/114/115/167)，屏蔽 value==2 重复事件并对按下做 180ms 防抖 */
                 if (ev.value == 1 && count < max_events) {
-                    out_events[count++] = (TouchEvent){TOUCH_KEY_DOWN, 0, 0, 0, 0, ev.code};
+                    uint64_t now = touch_monotonic_ms();
+                    int idx = ev.code & 0xFF;
+                    if (g_ev2_last_down_ms[idx] == 0 || (now - g_ev2_last_down_ms[idx]) >= EV2_KEY_DEBOUNCE_MS) {
+                        g_ev2_last_down_ms[idx] = now;
+                        out_events[count++] = (TouchEvent){TOUCH_KEY_DOWN, 0, 0, 0, 0, ev.code};
+                    }
                 } else if (ev.value == 0 && count < max_events) {
                     out_events[count++] = (TouchEvent){TOUCH_KEY_UP, 0, 0, 0, 0, ev.code};
                 }
             }
-            /* 其它按键 (114/115/167) 交由原生 msg_server 处理 */
         } else if (ev.type == EV_SYN && ev.code == SYN_REPORT) {
             int lx = g_last_x, ly = g_last_y;
             if (g_has_mt_xy) {
