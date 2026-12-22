@@ -31,6 +31,10 @@
 | :---: | :---: |
 | ![大熊猫泳池](docs/screenshots/07_pet_panda_bath.png) | ![4套宠物选择](docs/screenshots/08_pet_picker_4.png) |
 
+| 宠物 5 场景精准装扮（暖暖围巾/墨镜/皇冠） | 宠物自动升级撒花庆祝弹窗 |
+| :---: | :---: |
+| ![大熊猫围巾装扮](docs/screenshots/19_pet_panda_scarf.png) | ![升级撒花弹窗](docs/screenshots/20_pet_levelup.png) |
+
 ### 3. 全能学习乐园（识字 / 凑十法数学 / 古诗接龙 / 绘本 / 英语 / 学习报告）
 | 4×2 八大入口学习乐园 + 今日打卡 | 趣味识字（120 核心汉字米字格 + 听音选字） |
 | :---: | :---: |
@@ -41,9 +45,13 @@
 | ![趣味数学凑十法](docs/screenshots/11_study_math_ten.png) | ![古诗接龙](docs/screenshots/12_study_poem_girl.png) |
 
 ### 4. 游戏岛防沉迷 + 固定 8 萌名语音唤醒 + 卡通 Wi-Fi + 真二维码工作台 + 双色萌眼屏保
-| 游戏岛（6 款内置儿童游戏 + 经典/体感） | 语音唤醒（8 固定响亮萌名 + 三档灵敏度） |
+| 游戏岛（6 款内置儿童游戏 + 经典/体感） | 游戏岛护眼防沉迷弹窗 + 家长算术解锁 |
 | :---: | :---: |
-| ![游戏岛](docs/screenshots/13_game_island.png) | ![语音唤醒](docs/screenshots/14_wakeup_fixed.png) |
+| ![游戏岛](docs/screenshots/13_game_island.png) | ![防沉迷弹窗](docs/screenshots/21_game_limit_modal.png) |
+
+| 语音唤醒（8 固定响亮萌名 + 三档灵敏度） | 双套主题一键切换 & 悬浮宠物设置 |
+| :---: | :---: |
+| ![语音唤醒](docs/screenshots/14_wakeup_fixed.png) | ![双主题切换](docs/screenshots/22_theme_panel.png) |
 
 | 卡通 Wi-Fi 网络（支持翻页与全键盘） | 手机直连真二维码（直达 `:9002` 学习工作台） |
 | :---: | :---: |

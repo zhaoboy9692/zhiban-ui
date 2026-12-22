@@ -349,7 +349,12 @@ void voice_hud_render(uint64_t now_ms) {
     }
 
     /* Bottom tip, Barge-in button & Abort button */
-    gfx_draw_text(card.x + 22, card.y + card.h - 46, "喊「小班小班」或点右侧按钮打断/结束", 17, COL_CYAN);
+    {
+        extern const char *wakeup_current_label(void);
+        char wake_tip[128];
+        snprintf(wake_tip, sizeof(wake_tip), "喊「%s」或点右侧按钮打断/结束", wakeup_current_label());
+        gfx_draw_text(card.x + 22, card.y + card.h - 46, wake_tip, 17, COL_CYAN);
+    }
 
     if (g_vstate == VH_SPEAKING || g_vstate == VH_POST_HOLD) {
         gfx_fill_round_rect(btn_barge.x, btn_barge.y, btn_barge.w, btn_barge.h, 12, COL_EMERALD);

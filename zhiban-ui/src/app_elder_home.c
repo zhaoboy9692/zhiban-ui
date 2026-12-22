@@ -150,8 +150,13 @@ void elder_home_render(const AppState *st) {
                         v_pressed ? UI->ink_soft : UI->accent);
     gfx_draw_text_centered((Rect){voice_btn.x, voice_btn.y + 8, voice_btn.w, 32},
                            "按我说话", 24, UI->on_accent);
-    gfx_draw_text_centered((Rect){voice_btn.x, voice_btn.y + 40, voice_btn.w, 22},
-                           "或直接喊「小班小班」", 14, UI->on_accent);
+    {
+        extern const char *wakeup_current_label(void);
+        char ehint[64];
+        snprintf(ehint, sizeof(ehint), "或直接喊「%s」", wakeup_current_label());
+        gfx_draw_text_centered((Rect){voice_btn.x, voice_btn.y + 40, voice_btn.w, 22},
+                               ehint, 14, UI->on_accent);
+    }
 
     /* Right 2x2 Big Cards */
     int pg = st->elder_page & 1;

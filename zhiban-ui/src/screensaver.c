@@ -429,6 +429,10 @@ void screensaver_render(AppState *st) {
         gfx_draw_text_centered(wr, wait_s, 18, COL_W_WAIT);
     }
 
-    gfx_draw_text_centered((Rect){0, 444, w, 24},
-                           "轻触屏幕或喊「智伴智伴」唤醒", 13, COL_HINT_DIM);
+    {
+        extern const char *wakeup_current_label(void);
+        char wake_hint[96];
+        snprintf(wake_hint, sizeof(wake_hint), "轻触屏幕或喊「%s」唤醒", wakeup_current_label());
+        gfx_draw_text_centered((Rect){0, 444, w, 24}, wake_hint, 13, COL_HINT_DIM);
+    }
 }
