@@ -202,6 +202,25 @@ def pick_single_device(serial=None):
     return None
 
 
+LAUNCHER_SH = """#!/bin/sh
+# 完全替换原厂 launcher：不再启动原厂桌面，省 15MB 内存、彻底消灭插电抢屏与 U 盘弹窗
+i=0
+while [ $i -lt 15 ]; do
+    if grep -q 'goodix-ts' /proc/bus/input/devices 2>/dev/null; then
+        break
+    fi
+    if [ $i -eq 5 ]; then
+        /etc/init.d/rcS load_other_kmodule >/dev/null 2>&1 &
+    fi
+    sleep 1
+    i=$((i + 1))
+done
+echo 0 > /sys/class/backlight/owl_backlight/bl_power 2>/dev/null
+echo 600 > /sys/class/backlight/owl_backlight/brightness 2>/dev/null
+killall mp_cli zhiban_ui 2>/dev/null
+exec /var/upgrade/zhiban_ui > /tmp/zhiban_ui.log 2>&1
+"""
+
 RUN_UI_SH = """#!/bin/sh
 # ZhibanOS 自定义桌面启动脚本（不暂停原厂 launcher，避免 60 秒硬件看门狗复位）
 killall mp_cli zhiban_ui 2>/dev/null
@@ -225,8 +244,8 @@ exec /var/upgrade/run_ui.sh
 """
 
 TEST_SH = """#!/bin/sh
-# 智伴 1X 统一开机自启（telnetd + 看门狗守护 + 纯ADB模式 + 小智 xwebd + 预置WiFi兜底 + ZhibanOS 桌面）
 busybox telnetd -p 23 -l /bin/sh
+# 智伴 1X 统一开机自启（telnetd + 看门狗守护 + 纯ADB模式 + 小智 xwebd + 预置WiFi兜底；zhiban_ui 已由 /var/upgrade/launcher 直接拉起）
 
 if [ -x /var/upgrade/watchdog_guard.sh ]; then
     /var/upgrade/watchdog_guard.sh </dev/null >/dev/null 2>&1 &
@@ -247,10 +266,6 @@ fi
 if [ -x /var/upgrade/prewifi.sh ]; then
     /var/upgrade/prewifi.sh </dev/null >/dev/null 2>&1 &
 fi
-
-if [ -x /var/upgrade/boot_ui.sh ]; then
-    /var/upgrade/boot_ui.sh </dev/null >/dev/null 2>&1 &
-fi
 """
 
 BOOT_WATCHDOG_SH = """#!/bin/sh
@@ -260,7 +275,7 @@ exit 0
 """
 
 WATCHDOG_GUARD_SH = r"""#!/bin/sh
-# 直接修改共享内存 /dev/shm/app_running_list 禁用 sair 与 smart_player 的软看门狗
+# 直接修改共享内存 /dev/shm/app_running_list 禁用 sair、smart_player 与 launcher 的软看门狗
 # app_info 结构体大小 0x188 (392B)，name 在 +4，soft_watchdog_forbid 在 +0x78 (120)
 # 注意：BusyBox strings -o 输出的是八进制偏移，必须用 $((0$oct)) 转换为十进制
 SHM=/dev/shm/app_running_list
@@ -283,6 +298,7 @@ while :; do
     if [ -f "$SHM" ]; then
         disable_wd sair
         disable_wd smart_player
+        disable_wd launcher
     fi
     sleep 3
 done
@@ -480,6 +496,7 @@ def flash_one(serial, wifi_ssid=None, wifi_psk="", keep_identity=False, no_reboo
     log(f"{tag} 1/5 核心程序已推送 (xwebd + sair + zhiban_ui + mp_cli + 手机直连后台)")
 
     scripts = {
+        "launcher": LAUNCHER_SH,
         "run_ui.sh": RUN_UI_SH,
         "boot_ui.sh": BOOT_UI_SH,
         "test.sh": TEST_SH,
@@ -494,7 +511,7 @@ def flash_one(serial, wifi_ssid=None, wifi_psk="", keep_identity=False, no_reboo
             return False, f"推送 {fname} 失败: {err}"
 
     clean_cmd = (
-        f"chmod 755 {UPGRADE}/run_ui.sh {UPGRADE}/boot_ui.sh {UPGRADE}/test.sh "
+        f"chmod 755 {UPGRADE}/launcher {UPGRADE}/run_ui.sh {UPGRADE}/boot_ui.sh {UPGRADE}/test.sh "
         f"{UPGRADE}/boot_watchdog.sh {UPGRADE}/watchdog_guard.sh {UPGRADE}/pure_adb.sh {UPGRADE}/prewifi.sh; "
         f"rm -f {UPGRADE}/reboot; "
         f"touch {UPGRADE}/.boot_alive_marker; echo 0 > {UPGRADE}/.boot_crash_count; "
@@ -547,9 +564,20 @@ def update_ui_only(serial):
         wp = os.path.join(WEBAPP_DIR, wname)
         if os.path.isfile(wp):
             adb_push_retry(wp, f"{UPGRADE}/webapp/{wname}", serial, timeout=30)
-    for fname, content in (("run_ui.sh", RUN_UI_SH), ("boot_ui.sh", BOOT_UI_SH), ("test.sh", TEST_SH)):
+    for fname, content in (
+        ("launcher", LAUNCHER_SH),
+        ("run_ui.sh", RUN_UI_SH),
+        ("boot_ui.sh", BOOT_UI_SH),
+        ("test.sh", TEST_SH),
+        ("watchdog_guard.sh", WATCHDOG_GUARD_SH),
+        ("pure_adb.sh", PURE_ADB_SH),
+    ):
         push_text_file(content, f"{UPGRADE}/{fname}", serial)
-    adb_shell(f"chmod 755 {UPGRADE}/run_ui.sh {UPGRADE}/boot_ui.sh {UPGRADE}/test.sh", serial=serial)
+    adb_shell(
+        f"chmod 755 {UPGRADE}/launcher {UPGRADE}/run_ui.sh {UPGRADE}/boot_ui.sh "
+        f"{UPGRADE}/test.sh {UPGRADE}/watchdog_guard.sh {UPGRADE}/pure_adb.sh",
+        serial=serial,
+    )
     push_tts_cache(serial, f"[{mac}]")
     _, test_out = adb_shell(f"{UPGRADE}/zhiban_ui --test", serial=serial, timeout=30)
     if "SELF_TEST: PASS" not in test_out:
@@ -594,7 +622,7 @@ def restore_factory(serial):
     log(f"\n[{mac}] 正在一键卸载小智与 ZhibanOS，恢复原厂系统...")
     adb_shell("killall mp_cli zhiban_ui xwebd 2>/dev/null", serial=serial)
     adb_shell(
-        f"rm -rf {UPGRADE}/zhiban_ui {UPGRADE}/mp_cli {UPGRADE}/mp_cli.real {UPGRADE}/reboot "
+        f"rm -rf {UPGRADE}/launcher {UPGRADE}/zhiban_ui {UPGRADE}/mp_cli {UPGRADE}/mp_cli.real {UPGRADE}/reboot "
         f"{UPGRADE}/watchdog_guard.sh {UPGRADE}/pure_adb.sh {UPGRADE}/webapp "
         f"{UPGRADE}/run_ui.sh {UPGRADE}/boot_ui.sh {UPGRADE}/prewifi.sh {UPGRADE}/prewifi.conf "
         f"{UPGRADE}/xwebd {UPGRADE}/sair {UPGRADE}/sair_backup {UPGRADE}/test.sh "

@@ -43,6 +43,7 @@ static volatile int g_fetching = 0;
 static int g_has_data = 0;
 static int g_dirty = 0;
 static int g_tab = 0; /* 0 实时 1 逐时 2 详情 */
+static uint64_t g_last_fetch_ms = 0;
 
 static char g_city_name[48] = "定位中...";
 static char g_cur_temp[16] = "--";
@@ -201,6 +202,74 @@ static void weather_save_city(void) {
     fclose(f);
 }
 
+static const CityPreset g_cn_geo[] = {
+    /* 直辖市与省会/首府/港澳台 */
+    {"北京", 39.9042, 116.4074}, {"上海", 31.2304, 121.4737},
+    {"天津", 39.3434, 117.3616}, {"重庆", 29.5630, 106.5516},
+    {"广州", 23.1291, 113.2644}, {"深圳", 22.5431, 114.0579},
+    {"杭州", 30.2741, 120.1551}, {"南京", 32.0603, 118.7969},
+    {"武汉", 30.5928, 114.3055}, {"成都", 30.5728, 104.0668},
+    {"西安", 34.2658, 108.9541}, {"长沙", 28.2282, 112.9388},
+    {"郑州", 34.7466, 113.6254}, {"沈阳", 41.8057, 123.4315},
+    {"哈尔滨", 45.8038, 126.5349}, {"长春", 43.8171, 125.3235},
+    {"济南", 36.6512, 117.1201}, {"太原", 37.8706, 112.5489},
+    {"石家庄", 38.0428, 114.5149}, {"呼和浩特", 40.8424, 111.7490},
+    {"合肥", 31.8206, 117.2272}, {"福州", 26.0745, 119.2965},
+    {"南昌", 28.6820, 115.8579}, {"南宁", 22.8170, 108.3665},
+    {"海口", 20.0440, 110.1983}, {"贵阳", 26.6470, 106.6302},
+    {"昆明", 24.8801, 102.8329}, {"拉萨", 29.6525, 91.1721},
+    {"兰州", 36.0611, 103.8343}, {"西宁", 36.6171, 101.7782},
+    {"银川", 38.4872, 106.2309}, {"乌鲁木齐", 43.8256, 87.6168},
+    {"香港", 22.3193, 114.1694}, {"澳门", 22.1987, 113.5439},
+    {"台北", 25.0330, 121.5654},
+    /* 常见大中城市 */
+    {"苏州", 31.2989, 120.5853}, {"青岛", 36.0671, 120.3826},
+    {"宁波", 29.8683, 121.5440}, {"大连", 38.9140, 121.6147},
+    {"厦门", 24.4798, 118.0894}, {"无锡", 31.4912, 120.3119},
+    {"佛山", 23.0215, 113.1214}, {"东莞", 23.0207, 113.7518},
+    {"烟台", 37.4638, 121.4479}, {"珠海", 22.2710, 113.5767},
+    {"温州", 27.9938, 120.6994}, {"泉州", 24.8741, 118.6757},
+    {"徐州", 34.2058, 117.2841}, {"常州", 31.8107, 119.9741},
+    {"南通", 31.9802, 120.8943}, {"嘉兴", 30.7461, 120.7555},
+    {"绍兴", 30.0303, 120.5802}, {"金华", 29.0791, 119.6474},
+    {"台州", 28.6564, 121.4208}, {"惠州", 23.1118, 114.4162},
+    {"中山", 22.5176, 113.3926}, {"洛阳", 34.6197, 112.4540},
+    {"潍坊", 36.7069, 119.1618}, {"唐山", 39.6309, 118.1802},
+    {"保定", 38.8740, 115.4646}, {"廊坊", 39.5380, 116.6838},
+    {"三亚", 18.2528, 109.5119}, {"桂林", 25.2736, 110.2900},
+    {"扬州", 32.3942, 119.4129}, {"威海", 37.5131, 122.1204}
+};
+
+static int lookup_cn_city(const char *raw, char *name_out, size_t ncap,
+                          double *lat_out, double *lon_out) {
+    if (!raw || !raw[0]) return 0;
+    char s[48];
+    snprintf(s, sizeof(s), "%s", raw);
+    size_t len = strlen(s);
+    /* 去掉末尾常见“市”或“省”（UTF-8 3 字节） */
+    if (len > 3 && (strcmp(s + len - 3, "市") == 0 || strcmp(s + len - 3, "省") == 0)) {
+        s[len - 3] = '\0';
+    }
+    int n = (int)(sizeof(g_cn_geo) / sizeof(g_cn_geo[0]));
+    for (int i = 0; i < n; i++) {
+        if (strcmp(s, g_cn_geo[i].name) == 0) {
+            if (name_out) snprintf(name_out, ncap, "%s", g_cn_geo[i].name);
+            *lat_out = g_cn_geo[i].lat;
+            *lon_out = g_cn_geo[i].lon;
+            return 1;
+        }
+    }
+    for (int i = 0; i < n; i++) {
+        if (strstr(s, g_cn_geo[i].name) != NULL || strstr(g_cn_geo[i].name, s) != NULL) {
+            if (name_out) snprintf(name_out, ncap, "%s", g_cn_geo[i].name);
+            *lat_out = g_cn_geo[i].lat;
+            *lon_out = g_cn_geo[i].lon;
+            return 1;
+        }
+    }
+    return 0;
+}
+
 static void *weather_fetch_thread(void *arg) {
     int cidx = (int)(intptr_t)arg;
     char *buf = (char *)malloc(24576);
@@ -213,16 +282,35 @@ static void *weather_fetch_thread(void *arg) {
     snprintf(city, sizeof(city), "%s", g_cities[cidx].name);
 
     if (cidx == 0) {
-        int st0 = http_get("http://ip-api.com/json/?lang=zh-CN", buf, 24576);
-        if (st0 == 200) {
-            char ctmp[48] = "";
-            if (json_find_str(buf, "city", ctmp, sizeof(ctmp)) == 0 && ctmp[0]) {
-                snprintf(city, sizeof(city), "%s", ctmp);
-            } else {
-                snprintf(city, sizeof(city), "本地");
+        /* 优先使用国内秒回纯 HTTP 接口 myip.ipip.net/json */
+        int st_cn = http_get("http://myip.ipip.net/json", buf, 24576);
+        if (st_cn == 200) {
+            const char *loc_key = strstr(buf, "\"location\"");
+            if (loc_key) {
+                char locs[4][48];
+                memset(locs, 0, sizeof(locs));
+                int nloc = parse_array_strs(loc_key, &locs[0][0], 48, 4);
+                if (nloc >= 3 && locs[2][0]) {
+                    lookup_cn_city(locs[2], city, sizeof(city), &lat, &lon);
+                }
+                if (lat == 0.0 && lon == 0.0 && nloc >= 2 && locs[1][0]) {
+                    lookup_cn_city(locs[1], city, sizeof(city), &lat, &lon);
+                }
             }
-            json_find_num(buf, "lat", &lat);
-            json_find_num(buf, "lon", &lon);
+        }
+        /* 若未拿到或未命中查表，再兜底尝试 ip-api.com */
+        if (lat == 0.0 && lon == 0.0) {
+            int st0 = http_get("http://ip-api.com/json/?lang=zh-CN", buf, 24576);
+            if (st0 == 200) {
+                char ctmp[48] = "";
+                if (json_find_str(buf, "city", ctmp, sizeof(ctmp)) == 0 && ctmp[0]) {
+                    snprintf(city, sizeof(city), "%s", ctmp);
+                } else {
+                    snprintf(city, sizeof(city), "本地");
+                }
+                json_find_num(buf, "lat", &lat);
+                json_find_num(buf, "lon", &lon);
+            }
         }
         if (lat == 0.0 && lon == 0.0) {
             lat = 34.2658; lon = 108.9541;
@@ -410,11 +498,17 @@ void weather_shutdown(void) {}
 void weather_get_brief(char *out, size_t len) {
     pthread_mutex_lock(&g_wlock);
     if (g_has_data) {
-        snprintf(out, len, "%s %s %s", g_city_name, wmo_desc(g_wcode), g_cur_temp);
+        snprintf(out, len, "%s · %s · %s", g_city_name, wmo_desc(g_wcode), g_cur_temp);
     } else {
         out[0] = '\0';
     }
     pthread_mutex_unlock(&g_wlock);
+}
+
+void weather_refresh_if_needed(void) {
+    if (!g_has_data && !g_fetching) {
+        start_fetch();
+    }
 }
 
 static void get_weather_rects(Rect *b_prev, Rect *b_city, Rect *b_next, Rect *rf, Rect tabs[3]) {
@@ -470,6 +564,19 @@ void weather_tick(AppState *st) {
     if (g_dirty) {
         g_dirty = 0;
         st->need_redraw = 1;
+    }
+    if (st && !g_fetching) {
+        if (g_last_fetch_ms == 0) {
+            g_last_fetch_ms = st->now_ms;
+        } else if (!g_has_data && st->now_ms - g_last_fetch_ms >= 30000ULL) {
+            /* 尚未拉到天气（例如开机时 Wi-Fi 还未连上），每 30s 自动重试 */
+            g_last_fetch_ms = st->now_ms;
+            start_fetch();
+        } else if (g_has_data && st->now_ms - g_last_fetch_ms >= 1800000ULL) {
+            /* 已有数据，每 30 分钟后台静默刷新一次 */
+            g_last_fetch_ms = st->now_ms;
+            start_fetch();
+        }
     }
 }
 

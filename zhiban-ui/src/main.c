@@ -1,5 +1,8 @@
 #include "apps.h"
+#include "assets.h"
 #include "elder_common.h"
+#include "kid_theme.h"
+#include "screensaver.h"
 #include "voice_hud.h"
 
 #include <arpa/inet.h>
@@ -88,6 +91,14 @@ static void read_wlan_ip(char *out, size_t len) {
 void app_load_config(AppState *st) {
     st->rot = 1;
     st->brightness = read_int_file(BACKLIGHT_BRIGHTNESS, 500);
+    st->time_12h = 0;
+    st->saver_timeout_sec = 45;
+    st->kid_theme = 0;
+    st->game_daily_limit = 5;
+    st->game_today_date = 0;
+    st->game_today_plays = 0;
+    st->game_today_reward_mask = 0;
+    st->float_pet_on = 1;
     st->wallpaper_theme = 0;
     st->home_page = 0;
     st->elder_mode = 0;
@@ -110,19 +121,57 @@ void app_load_config(AppState *st) {
             st->elder_mode = val ? 1 : 0;
         } else if (sscanf(line, "sleep_min=%d", &val) == 1 && val >= 0 && val <= 60) {
             st->sleep_timeout_min = val;
+        } else if (sscanf(line, "time_12h=%d", &val) == 1) {
+            st->time_12h = val ? 1 : 0;
+        } else if (sscanf(line, "saver_sec=%d", &val) == 1 && val >= 0 && val <= 3600) {
+            st->saver_timeout_sec = val;
+        } else if (sscanf(line, "kid_theme=%d", &val) == 1) {
+            st->kid_theme = val ? 1 : 0;
         }
     }
     fclose(f);
+    /* 同时读取 /mnt/udisk/settings.conf 中的儿童主题/防沉迷/悬浮宠物配置 */
+    FILE *sf = fopen("/mnt/udisk/settings.conf", "r");
+    if (sf) {
+        char sline[64];
+        while (fgets(sline, sizeof(sline), sf)) {
+            int kv = 0;
+            if (sscanf(sline, "kid_theme=%d", &kv) == 1) {
+                st->kid_theme = kv ? 1 : 0;
+            } else if (sscanf(sline, "game_daily_limit=%d", &kv) == 1 && kv >= 0 && kv <= 99) {
+                st->game_daily_limit = kv;
+            } else if (sscanf(sline, "game_today_date=%d", &kv) == 1) {
+                st->game_today_date = kv;
+            } else if (sscanf(sline, "game_today_plays=%d", &kv) == 1 && kv >= 0) {
+                st->game_today_plays = kv;
+            } else if (sscanf(sline, "game_today_reward_mask=%d", &kv) == 1) {
+                st->game_today_reward_mask = kv;
+            } else if (sscanf(sline, "float_pet=%d", &kv) == 1) {
+                st->float_pet_on = kv ? 1 : 0;
+            }
+        }
+        fclose(sf);
+    }
     if (st->rot != 1 && st->rot != 3) st->rot = 1;
 }
 
 void app_save_config(const AppState *st) {
     FILE *f = fopen(CONF_PATH, "w");
     if (!f) return;
-    fprintf(f, "rot=%d\nbrightness=%d\ntheme=%d\npage=%d\nelder_mode=%d\nsleep_min=%d\n",
+    fprintf(f, "rot=%d\nbrightness=%d\ntheme=%d\npage=%d\nelder_mode=%d\nsleep_min=%d\ntime_12h=%d\nsaver_sec=%d\nkid_theme=%d\n",
             st->rot & 3, st->brightness, st->wallpaper_theme, st->home_page % 4,
-            st->elder_mode ? 1 : 0, st->sleep_timeout_min);
+            st->elder_mode ? 1 : 0, st->sleep_timeout_min, st->time_12h ? 1 : 0,
+            st->saver_timeout_sec, st->kid_theme ? 1 : 0);
     fclose(f);
+    FILE *sf = fopen("/mnt/udisk/settings.conf", "w");
+    if (sf) {
+        fprintf(sf,
+                "kid_theme=%d\ngame_daily_limit=%d\ngame_today_date=%d\n"
+                "game_today_plays=%d\ngame_today_reward_mask=%d\nfloat_pet=%d\n",
+                st->kid_theme ? 1 : 0, st->game_daily_limit, st->game_today_date,
+                st->game_today_plays, st->game_today_reward_mask, st->float_pet_on ? 1 : 0);
+        fclose(sf);
+    }
 }
 
 void app_set_brightness(AppState *st, int val) {
@@ -226,11 +275,24 @@ static int probe_http_date(const char *host, time_t *out_utc) {
 
 static volatile int g_time_syncing = 0;
 
+const char *app_time_period_zh(int hour) {
+    int h = ((hour % 24) + 24) % 24;
+    if (h <= 4)  return "凌晨";
+    if (h <= 7)  return "清晨";
+    if (h <= 10) return "上午";
+    if (h <= 13) return "中午";
+    if (h <= 17) return "下午";
+    if (h == 18) return "傍晚";
+    if (h <= 22) return "晚上";
+    return "深夜";
+}
+
 static void *time_sync_worker(void *arg) {
     (void)arg;
     time_t t_utc = 0;
     if (probe_http_date("www.baidu.com", &t_utc) != 0 &&
-        probe_http_date("cn.bing.com", &t_utc) != 0) {
+        probe_http_date("cn.bing.com", &t_utc) != 0 &&
+        probe_http_date("www.qq.com", &t_utc) != 0) {
         g_time_syncing = 0;
         return NULL;
     }
@@ -329,6 +391,15 @@ static void enter_standby(AppState *st) {
     usleep(1050000);
 
     fb_shutdown();
+    /* 切回原厂桌面前先释放 /dev/input/event2 独占，确保原厂桌面可接收触摸 */
+    touch_set_grab(0);
+    /* 若已完全替换原厂 launcher，直接 exec 原厂桌面进程，避免黑屏卡死 */
+    if (access("/var/upgrade/launcher", X_OK) == 0 && access("/usr/bin/launcher", X_OK) == 0) {
+        assets_shutdown();
+    touch_shutdown();
+        font_shutdown();
+        execl("/usr/bin/launcher", "launcher", (char *)NULL);
+    }
     resume_native_launcher();
 
     g_standby = 1;
@@ -422,10 +493,14 @@ static void leave_standby(AppState *st) {
         st->running = 0;
         return;
     }
-    ui_theme_init(st->wallpaper_theme);
+    ui_theme_apply_kid(st->kid_theme);
     gfx_build_wallpaper(st->wallpaper_theme);
     write_int_file(BACKLIGHT_POWER, 0);
     write_int_file(BACKLIGHT_BRIGHTNESS, st->brightness);
+    {
+        const char *gr = getenv("ZB_GRAB");
+        if (gr && strcmp(gr, "1") == 0) touch_set_grab(1);
+    }
     g_standby = 0;
     g_tap_count = 0;
     g_key_tap_count = 0;
@@ -484,17 +559,23 @@ void app_draw_topbar(const AppState *st, const char *title, int is_subpage) {
     } else if (g_topbar_compact) {
         /* 左栏已经有大时钟与天气，顶栏只留右侧状态 */
     } else {
-        char clk[16], date_s[48], wbrief[48];
-        snprintf(clk, sizeof(clk), "%02d:%02d", tmv.tm_hour, tmv.tm_min);
+        char clk[32], date_s[48], wbrief[48];
+        if (st->time_12h) {
+            int hh = tmv.tm_hour % 12;
+            if (hh == 0) hh = 12;
+            snprintf(clk, sizeof(clk), "%s %02d:%02d", app_time_period_zh(tmv.tm_hour), hh, tmv.tm_min);
+        } else {
+            snprintf(clk, sizeof(clk), "%02d:%02d", tmv.tm_hour, tmv.tm_min);
+        }
         static const char *wd[7] = {"日", "一", "二", "三", "四", "五", "六"};
         snprintf(date_s, sizeof(date_s), "%d月%d日 周%s", tmv.tm_mon + 1, tmv.tm_mday, wd[tmv.tm_wday]);
         weather_get_brief(wbrief, sizeof(wbrief));
 
-        gfx_draw_text_bold(26, 7, clk, 29, UI->ink);
+        gfx_draw_text_bold(26, 7, clk, st->time_12h ? 24 : 29, UI->ink);
         gfx_draw_text(26, 42, date_s, UI_T_LABEL, UI->muted);
 
         if (wbrief[0]) {
-            int tx = 132;
+            int tx = st->time_12h ? 190 : 132;
             int max_x = b_bright.x - 104;
             if (tx + 60 < max_x) {
                 gfx_draw_text(tx + 78, 25, wbrief, UI_T_BODY - 1, UI->ink_soft);
@@ -742,6 +823,19 @@ static void icon_scroll(int cx, int cy, int s, uint16_t c) {
     gfx_draw_line(cx - w / 2, cy + h / 5, cx + w / 2, cy + h / 5, 2, c);
 }
 
+static void icon_wifi(int cx, int cy, int s, uint16_t c) {
+    /* 极简三弧 Wi-Fi 图标 */
+    int oy = cy + s / 4;
+    gfx_fill_circle(cx, oy, 3, c);
+    gfx_draw_line(cx - s / 6, oy - s / 5, cx, oy - s / 4, 2, c);
+    gfx_draw_line(cx, oy - s / 4, cx + s / 6, oy - s / 5, 2, c);
+    gfx_draw_line(cx - s / 4 - 2, oy - s / 3 - 2, cx, oy - s / 2 + 1, 2, c);
+    gfx_draw_line(cx, oy - s / 2 + 1, cx + s / 4 + 2, oy - s / 3 - 2, 2, c);
+    gfx_draw_line(cx - s / 3 - 2, oy - s / 2 - 1, cx - s / 8, oy - s / 2 - 7, 2, c);
+    gfx_draw_line(cx - s / 8, oy - s / 2 - 7, cx + s / 8, oy - s / 2 - 7, 2, c);
+    gfx_draw_line(cx + s / 8, oy - s / 2 - 7, cx + s / 3 + 2, oy - s / 2 - 1, 2, c);
+}
+
 static void draw_app_icon(int icon_id, int cx, int cy, int s, uint16_t col) {
     switch (icon_id) {
         case 0:  icon_clock(cx, cy, s, col); break;
@@ -765,6 +859,7 @@ static void draw_app_icon(int icon_id, int cx, int cy, int s, uint16_t col) {
         case 18: icon_study(cx, cy, s, col); break;
         case 19: icon_storybook(cx, cy, s, col); break;
         case 20: icon_scroll(cx, cy, s, col); break;
+        case 21: icon_wifi(cx, cy, s, col); break;
         default: gfx_fill_circle(cx, cy, s / 6, col); break;
     }
 }
@@ -777,7 +872,7 @@ typedef struct {
     int icon_id;
 } DesktopAppDef;
 
-#define DESKTOP_APP_COUNT 21
+#define DESKTOP_APP_COUNT 22
 #define HOME_PAGES 4
 
 static const DesktopAppDef g_desktop_apps[DESKTOP_APP_COUNT] = {
@@ -805,7 +900,8 @@ static const DesktopAppDef g_desktop_apps[DESKTOP_APP_COUNT] = {
     /* 第 4 页：娱乐与设置 */
     {SCREEN_MOTION_GAME, "体感游戏", "陀螺仪手势", 13},
     {SCREEN_GAME, "经典游戏", "触屏小游戏", 14},
-    {SCREEN_SETTINGS, "外观设置", "主题 · 亮度", 15}
+    {SCREEN_SETTINGS, "外观设置", "主题 · 亮度", 15},
+    {SCREEN_WIFI, "Wi-Fi 网络", "扫描 · 翻页 · 配网", 21}
 };
 
 static void get_home_layout(Rect tiles[6], Rect *dock_prev, Rect *dock_mid,
@@ -868,9 +964,17 @@ static void render_home_rail(const AppState *st) {
     localtime_r(&now, &tmv);
     static const char *wd[7] = {"日", "一", "二", "三", "四", "五", "六"};
 
-    char clk[16], date_s[48], wbrief[48];
-    snprintf(clk, sizeof(clk), "%02d:%02d", tmv.tm_hour, tmv.tm_min);
-    snprintf(date_s, sizeof(date_s), "%d月%d日 周%s", tmv.tm_mon + 1, tmv.tm_mday, wd[tmv.tm_wday]);
+    char clk[32], date_s[48], wbrief[48];
+    if (st->time_12h) {
+        int hh = tmv.tm_hour % 12;
+        if (hh == 0) hh = 12;
+        snprintf(clk, sizeof(clk), "%02d:%02d", hh, tmv.tm_min);
+        snprintf(date_s, sizeof(date_s), "%s · %d月%d日 周%s",
+                 app_time_period_zh(tmv.tm_hour), tmv.tm_mon + 1, tmv.tm_mday, wd[tmv.tm_wday]);
+    } else {
+        snprintf(clk, sizeof(clk), "%02d:%02d", tmv.tm_hour, tmv.tm_min);
+        snprintf(date_s, sizeof(date_s), "%d月%d日 周%s", tmv.tm_mon + 1, tmv.tm_mday, wd[tmv.tm_wday]);
+    }
     weather_get_brief(wbrief, sizeof(wbrief));
 
     gfx_draw_text_bold(rail_x, top_y + 4, clk, 66, UI->ink);
@@ -915,7 +1019,16 @@ static void render_home_rail(const AppState *st) {
         draw_app_icon(app.icon_id, chip.x + 21, chip.y + 21, 26, UI->on_chip[i % 6]);
 
         gfx_draw_text(r.x + 14, block_y + 50, app.label, 17, UI->ink);
-        if (app.meta && app.meta[0]) gfx_draw_text(r.x + 14, block_y + 74, app.meta, UI_T_LABEL, UI->muted);
+        const char *meta_str = app.meta;
+        char wifi_meta[128];
+        if (app.screen == SCREEN_WIFI) {
+            const char *cur_ssid = wifi_app_current_ssid();
+            if (cur_ssid && cur_ssid[0]) {
+                snprintf(wifi_meta, sizeof(wifi_meta), "已连: %s", cur_ssid);
+                meta_str = wifi_meta;
+            }
+        }
+        if (meta_str && meta_str[0]) gfx_draw_text(r.x + 14, block_y + 74, meta_str, UI_T_LABEL, UI->muted);
 
         if ((app.screen == SCREEN_FM && fm_is_playing()) ||
             (app.screen == SCREEN_AUDIO_ZEN && zen_is_playing())) {
@@ -937,70 +1050,178 @@ static void render_home_rail(const AppState *st) {
     gfx_draw_line(an.x + 20, an.y + 17, an.x + 14, an.y + 23, 2, UI->ink_soft);
 }
 
+static void draw_voice_mic_icon(int cx, int cy, uint16_t col) {
+    /* 精致居中白色矢量麦克风 + 两侧微声波 */
+    gfx_fill_round_rect(cx - 5, cy - 12, 10, 15, 5, col);
+    gfx_draw_line(cx - 9, cy - 4, cx - 9, cy + 2, 2, col);
+    gfx_draw_line(cx + 9, cy - 4, cx + 9, cy + 2, 2, col);
+    gfx_draw_line(cx - 9, cy + 2, cx - 4, cy + 7, 2, col);
+    gfx_draw_line(cx + 9, cy + 2, cx + 4, cy + 7, 2, col);
+    gfx_draw_line(cx - 4, cy + 7, cx + 4, cy + 7, 2, col);
+    gfx_draw_line(cx, cy + 7, cx, cy + 12, 2, col);
+    gfx_draw_line(cx - 6, cy + 12, cx + 6, cy + 12, 2, col);
+    /* 两侧微声波 */
+    gfx_fill_round_rect(cx - 17, cy - 6, 3, 10, 1, col);
+    gfx_fill_round_rect(cx - 23, cy - 4, 3, 6, 1, col);
+    gfx_fill_round_rect(cx + 14, cy - 6, 3, 10, 1, col);
+    gfx_fill_round_rect(cx + 20, cy - 4, 3, 6, 1, col);
+}
+
+typedef struct {
+    ScreenId screen;
+    const char *label;
+    const char *meta;
+    const char *icon_file;
+    uint16_t fallback_col;
+} KidsTileDef;
+
+#define KIDS_TILE_COUNT 6
+
+static const KidsTileDef g_kids_tiles[KIDS_TILE_COUNT] = {
+    {SCREEN_PET,         "宠物", "奶糖犬 · 互动",      "ic_pet.png",      rgb565(255, 168, 86)},
+    {SCREEN_HUB_LEARN,   "学习", "绘本 · 英语 · 闪卡", "ic_learn.png",    rgb565(72, 178, 252)},
+    {SCREEN_GAME_ISLAND, "游戏", "游戏岛 · 赢星星",    "ic_game.png",     rgb565(255, 114, 152)},
+    {SCREEN_HUB_AUDIO,   "听读", "儿歌 · 电台 · 翻译", "ic_audio.png",    rgb565(152, 118, 252)},
+    {SCREEN_HUB_TOOL,    "工具", "闹钟 · 天气 · 习惯", "ic_tool.png",     rgb565(56, 206, 148)},
+    {SCREEN_SETTINGS,    "设置", "网络 · 唤醒 · 屏保", "ic_settings.png", rgb565(108, 148, 255)}
+};
+
+static void get_kids_home_rects(Rect tiles[6], Rect *r_weather, Rect *r_wifi, Rect *r_voice) {
+    /* 天气胶囊、右上 Wi-Fi、蓝天空隙「找小智」按钮（不挡右侧小猫飞行员） */
+    *r_weather = (Rect){26, 146, 232, 42};
+    *r_wifi    = (Rect){594, 16, 100, 34};
+    *r_voice   = (Rect){278, 144, 174, 46};
+
+    int pad_x = 22, gap_x = 15, gap_y = 14;
+    int tw = 242, th = 104;
+    int start_y = 236;
+    for (int i = 0; i < 6; i++) {
+        int r = i / 3, c = i % 3;
+        tiles[i] = (Rect){pad_x + c * (tw + gap_x), start_y + r * (th + gap_y), tw, th};
+    }
+}
+
+static void draw_tiny_wave(int cx, int cy, uint16_t col) {
+    gfx_fill_round_rect(cx - 10, cy - 4, 3, 8, 1, col);
+    gfx_fill_round_rect(cx - 5,  cy - 8, 3, 16, 1, col);
+    gfx_fill_round_rect(cx,      cy - 5, 3, 10, 1, col);
+    gfx_fill_round_rect(cx + 5,  cy - 9, 3, 18, 1, col);
+    gfx_fill_round_rect(cx + 10, cy - 4, 3, 8, 1, col);
+}
+
 static void render_home(const AppState *st) {
-    gfx_clear_wallpaper(st->wallpaper_theme);
-    app_draw_topbar(st, "桌面", 0);
+    const KidTheme *kt = kid_theme_get(st->kid_theme);
 
-    Rect tiles[6], d_prev, d_mid, d_next, d_voice;
-    get_home_layout(tiles, &d_prev, &d_mid, &d_next, &d_voice);
+    /* 1. 全屏主题壁纸（男宝蓝天飞机 / 女宝粉甜小兔热气球） */
+    if (assets_draw_bg(kt->home_bg) != 0) {
+        gfx_clear(kt->page_bg);
+        gfx_fill_rect(0, 310, 800, 170, kt->page_bg_bot);
+    }
 
+    Rect tiles[6], r_weather, r_wifi, r_voice;
+    get_kids_home_rects(tiles, &r_weather, &r_wifi, &r_voice);
+
+    /* 2. 左上超大时间：男宝纯白配深蓝影；女宝深莓果玫红 #C2185B 配柔白高光描边 */
+    time_t now = time(NULL);
+    struct tm tmv;
+    localtime_r(&now, &tmv);
+    const char *period = app_time_period_zh(tmv.tm_hour);
+    int hh = tmv.tm_hour;
+    if (st->time_12h) {
+        hh = hh % 12;
+        if (hh == 0) hh = 12;
+    }
+    char tbuf[16];
+    snprintf(tbuf, sizeof(tbuf), "%02d:%02d", hh, tmv.tm_min);
+    uint16_t white = rgb565(255, 255, 255);
+    if (st->kid_theme) {
+        /* 柔白 1px 四向描边 + 深莓果玫红主字，确保浅粉蓝背景上超高对比度 */
+        gfx_draw_text_bold(24, 18, tbuf, 70, white);
+        gfx_draw_text_bold(28, 18, tbuf, 70, white);
+        gfx_draw_text_bold(26, 16, tbuf, 70, white);
+        gfx_draw_text_bold(26, 20, tbuf, 70, white);
+    } else {
+        gfx_draw_text_bold(29, 21, tbuf, 70, kt->clock_shadow);
+    }
+    gfx_draw_text_bold(26, 18, tbuf, 70, kt->clock_fg);
+
+    static const char *wdays[7] = {"星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六"};
+    char dbuf[64];
+    snprintf(dbuf, sizeof(dbuf), "%d月%d日  %s  %s",
+             tmv.tm_mon + 1, tmv.tm_mday, wdays[tmv.tm_wday % 7], period);
+    if (st->kid_theme) {
+        gfx_draw_text_bold(27, 106, dbuf, 20, white);
+        gfx_draw_text_bold(29, 106, dbuf, 20, white);
+        gfx_draw_text_bold(28, 105, dbuf, 20, white);
+        gfx_draw_text_bold(28, 107, dbuf, 20, white);
+        gfx_draw_text_bold(28, 106, dbuf, 20, rgb565(142, 36, 102));
+    } else {
+        gfx_draw_text_bold(29, 108, dbuf, 20, kt->clock_shadow);
+        gfx_draw_text_bold(28, 106, dbuf, 20, white);
+    }
+
+    /* 天气胶囊条（点击直达 SCREEN_WEATHER） */
+    char wbrief[64];
+    weather_get_brief(wbrief, sizeof(wbrief));
+    const char *wtxt = wbrief[0] ? wbrief : "点击查看实时天气";
+    int ww = gfx_measure_text(wtxt, 17) + 46;
+    if (ww < 180) ww = 180;
+    if (ww > 236) ww = 236;
+    r_weather.w = ww;
+    gfx_fill_round_rect_alpha(r_weather.x, r_weather.y, r_weather.w, r_weather.h, 21, white, 232);
+    gfx_stroke_round_rect(r_weather.x, r_weather.y, r_weather.w, r_weather.h, 21, 1, kt->card_border);
+    gfx_fill_circle(r_weather.x + 22, r_weather.y + 21, 8, rgb565(255, 196, 56));
+    gfx_draw_text_bold(r_weather.x + 38, r_weather.y + 11, wtxt, 17, kt->title_ink);
+
+    /* 3. 右上微状态栏：Wi-Fi + 电量 */
+    const char *ssid = wifi_app_current_ssid();
+    gfx_fill_round_rect_alpha(r_wifi.x, r_wifi.y, r_wifi.w, r_wifi.h, 17, white, 224);
+    gfx_draw_text_centered(r_wifi, (ssid && ssid[0]) ? "Wi-Fi 已连" : "Wi-Fi 未连",
+                           13, (ssid && ssid[0]) ? kt->confirm : kt->sub_ink);
+
+    Rect r_bat = {702, 16, 76, 34};
+    gfx_fill_round_rect_alpha(r_bat.x, r_bat.y, r_bat.w, r_bat.h, 17, white, 224);
+    char bat_s[16];
+    int pct = st->battery_pct;
+    if (pct < 0) pct = 0;
+    if (pct > 100) pct = 100;
+    snprintf(bat_s, sizeof(bat_s), "%d%%", pct);
+    gfx_draw_text_centered(r_bat, bat_s, 14, pct <= 20 ? rgb565(222, 62, 62) : kt->title_ink);
+
+    /* 4. 蓝天空隙「找小智」按钮（男宝青蓝 / 女宝草莓粉） */
+    gfx_fill_round_rect(r_voice.x, r_voice.y + 3, r_voice.w, r_voice.h, 23, kt->voice_btn_shadow);
+    gfx_fill_round_rect(r_voice.x, r_voice.y, r_voice.w, r_voice.h, 23, kt->voice_btn);
+    gfx_stroke_round_rect(r_voice.x, r_voice.y, r_voice.w, r_voice.h, 23, 2, white);
+    draw_tiny_wave(r_voice.x + 36, r_voice.y + 23, white);
+    gfx_draw_text_bold(r_voice.x + 62, r_voice.y + 10, "找小智", 23, white);
+
+    /* 5. 下半区：2×3 共 6 个半透明乳白圆角大卡片 */
     int tdown = 0, tx = 0, ty = 0;
     touch_get_state(&tdown, &tx, &ty);
-
-    int pg = st->home_page % HOME_PAGES;
-    int base = pg * 6;
-    for (int i = 0; i < 6 && (base + i) < DESKTOP_APP_COUNT; i++) {
-        DesktopAppDef app = g_desktop_apps[base + i];
+    for (int i = 0; i < KIDS_TILE_COUNT; i++) {
         Rect r = tiles[i];
         int pressed = (tdown && !voice_hud_is_active() && rect_contains(r, tx, ty));
+        uint8_t alpha = pressed ? 248 : 236;
+        gfx_fill_round_rect_alpha(r.x, r.y + 3, r.w, r.h, 20, kt->card_shadow, 90);
+        gfx_fill_round_rect_alpha(r.x, r.y, r.w, r.h, 20, rgb565(255, 253, 250), alpha);
+        gfx_stroke_round_rect(r.x, r.y, r.w, r.h, 20, 2, white);
 
-        ui_card(r, pressed);
-
-        int chip = 56;
-        Rect cbox = {r.x + 20, r.y + 18, chip, chip};
-        gfx_fill_round_rect(cbox.x, cbox.y, chip, chip, UI_R_CHIP, UI->chip[i % 6]);
-        draw_app_icon(app.icon_id, cbox.x + chip / 2, cbox.y + chip / 2, 36, UI->on_chip[i % 6]);
-
-        gfx_draw_text_bold(r.x + 90, r.y + 26, app.label, 24, UI->ink);
-        if (app.meta && app.meta[0]) {
-            gfx_draw_text(r.x + 90, r.y + 60, app.meta, 17, UI->muted);
+        const char *ic_file = g_kids_tiles[i].icon_file;
+        if (g_kids_tiles[i].screen == SCREEN_PET && strcmp(pet_get_name(), "大熊猫") == 0) {
+            ic_file = "ic_panda.png";
         }
-        int ax = r.x + r.w - 24, ay = r.y + r.h / 2;
-        gfx_draw_line(ax - 3, ay - 4, ax + 1, ay, 2, UI->hairline);
-        gfx_draw_line(ax + 1, ay, ax - 3, ay + 4, 2, UI->hairline);
-
-        if ((app.screen == SCREEN_FM && fm_is_playing()) ||
-            (app.screen == SCREEN_AUDIO_ZEN && zen_is_playing())) {
-            gfx_fill_circle(r.x + r.w - 20, r.y + 20, 4, UI->accent);
-        } else if (app.screen == SCREEN_NOTIFY) {
-            int un = notify_unread_count();
-            if (un > 0) {
-                char ub[12];
-                snprintf(ub, sizeof(ub), "%d", un > 99 ? 99 : un);
-                Rect badge = {r.x + r.w - 50, r.y + 14, 36, 22};
-                gfx_fill_round_rect(badge.x, badge.y, badge.w, badge.h, 11, UI->accent);
-                gfx_draw_text_centered(badge, ub, 14, UI->on_accent);
-            }
+        if (assets_draw_icon(ic_file, r.x + 14, r.y + 16, 72, 72) != 0) {
+            gfx_fill_round_rect(r.x + 14, r.y + 16, 72, 72, 18, g_kids_tiles[i].fallback_col);
+        }
+        gfx_draw_text_bold(r.x + 98, r.y + 24, g_kids_tiles[i].label, 25, kt->title_ink);
+        if (g_kids_tiles[i].screen == SCREEN_PET) {
+            char pmeta[48];
+            snprintf(pmeta, sizeof(pmeta), "%s · 互动", pet_get_name());
+            gfx_draw_text(r.x + 98, r.y + 62, pmeta, 14, kt->sub_ink);
+        } else {
+            gfx_draw_text(r.x + 98, r.y + 62, g_kids_tiles[i].meta, 14, kt->sub_ink);
         }
     }
-
-    Rect bar = {d_prev.x - 8, d_prev.y - 7, d_next.x + d_next.w - d_prev.x + 8, 54};
-    ui_card(bar, 0);
-
-    if (touch_is_down_in(d_prev)) gfx_fill_circle(d_prev.x + 20, d_prev.y + 20, 20, UI->surface_alt);
-    draw_chevron(d_prev.x + 20, d_prev.y + 20, -1, UI->ink_soft);
-    if (touch_is_down_in(d_next)) gfx_fill_circle(d_next.x + 20, d_next.y + 20, 20, UI->surface_alt);
-    draw_chevron(d_next.x + 20, d_next.y + 20, 1, UI->ink_soft);
-
-    int dot_cx = d_mid.x + d_mid.w / 2;
-    for (int i = 0; i < HOME_PAGES; i++) {
-        int x = dot_cx - 39 + i * 26;
-        if (i == pg) gfx_fill_round_rect(x - 9, d_mid.y + 24, 18, 6, 3, UI->accent);
-        else gfx_fill_circle(x, d_mid.y + 27, 3, UI->muted);
-    }
-
-    gfx_fill_round_rect(d_voice.x, d_voice.y, d_voice.w, d_voice.h, d_voice.h / 2, UI->accent);
-    gfx_draw_text_centered(d_voice, "唤醒小智", 18, UI->on_accent);
 }
 
 int g_home_rail = 0;
@@ -1016,67 +1237,38 @@ static void handle_home_event(AppState *st, const TouchEvent *ev) {
         elder_home_handle_event(st, ev);
         return;
     }
-    if (ev->type == TOUCH_SWIPE_LEFT) {
-        st->home_page = (st->home_page + 1) % HOME_PAGES;
-        app_save_config(st);
-        st->need_redraw = 1;
-        return;
-    }
-    if (ev->type == TOUCH_SWIPE_RIGHT) {
-        st->home_page = (st->home_page + HOME_PAGES - 1) % HOME_PAGES;
-        app_save_config(st);
-        st->need_redraw = 1;
-        return;
-    }
     if (ev->type != TOUCH_TAP) return;
-    if (app_handle_topbar_tap(st, ev->x, ev->y, 0)) return;
 
-    Rect tiles[6], d_prev, d_mid, d_next, d_voice;
-    get_home_layout(tiles, &d_prev, &d_mid, &d_next, &d_voice);
+    Rect tiles[6], r_weather, r_wifi, r_voice;
+    get_kids_home_rects(tiles, &r_weather, &r_wifi, &r_voice);
 
-    if (rect_contains(d_prev, ev->x, ev->y)) {
-        st->home_page = (st->home_page + HOME_PAGES - 1) % HOME_PAGES;
-        app_save_config(st);
+    /* 天气胶囊点击直达天气 */
+    if (rect_contains((Rect){r_weather.x, r_weather.y, 240, r_weather.h}, ev->x, ev->y)) {
+        st->screen = SCREEN_WEATHER;
         st->need_redraw = 1;
         return;
     }
-    if (rect_contains(d_next, ev->x, ev->y) || rect_contains(d_mid, ev->x, ev->y)) {
-        st->home_page = (st->home_page + 1) % HOME_PAGES;
-        app_save_config(st);
+    /* 右上 Wi-Fi 点击直达网络设置 */
+    if (rect_contains(r_wifi, ev->x, ev->y)) {
+        st->screen = SCREEN_WIFI;
+        wifi_app_on_enter(st);
         st->need_redraw = 1;
         return;
     }
-    if (rect_contains(d_voice, ev->x, ev->y)) {
+    /* 「找小智」语音唤醒 */
+    if (rect_contains(r_voice, ev->x, ev->y)) {
         fm_pause_if_playing();
         zen_pause_if_playing();
         voice_hud_trigger_wakeup(st->now_ms);
         st->need_redraw = 1;
         return;
     }
-
-    int base = (st->home_page % HOME_PAGES) * 6;
-    for (int i = 0; i < 6 && (base + i) < DESKTOP_APP_COUNT; i++) {
+    /* 6 大主入口卡片 */
+    for (int i = 0; i < KIDS_TILE_COUNT; i++) {
         if (rect_contains(tiles[i], ev->x, ev->y)) {
-            ScreenId next = g_desktop_apps[base + i].screen;
-            st->screen = next;
-            switch (next) {
-                case SCREEN_EBOOK:     ebook_reload(); break;
-                case SCREEN_PHOTOS:    photos_reload(); break;
-                case SCREEN_FLASHCARD:       flashcard_reload(); break;
-                case SCREEN_ENGLISH_STUDY:   english_study_reload(); break;
-                case SCREEN_CLASSICAL_STUDY: classical_study_reload(); break;
-                case SCREEN_STORYBOOK:       storybook_reload(); break;
-                case SCREEN_FM:        fm_reload(); break;
-                case SCREEN_AUDIO_ZEN: zen_reload(); break;
-                case SCREEN_TODO_CAL:  todo_reload(); break;
-                case SCREEN_SMARTHOME: smarthome_reload(); break;
-                case SCREEN_TRANSLATE: translate_reload(); break;
-                case SCREEN_VIDEO:     video_reload(); break;
-                case SCREEN_FILES:     files_init(); break;
-                default: break;
-            }
+            st->screen = g_kids_tiles[i].screen;
             st->need_redraw = 1;
-            break;
+            return;
         }
     }
 }
@@ -1133,6 +1325,7 @@ static int run_self_test(void) {
            tmv.tm_year + 1900, tmv.tm_mon + 1, tmv.tm_mday,
            tmv.tm_hour, tmv.tm_min, tmv.tm_sec);
 
+    assets_shutdown();
     touch_shutdown();
     font_shutdown();
     fb_shutdown();
@@ -1162,7 +1355,7 @@ int main(int argc, char **argv) {
     /* 调试：--screen=N 直接进入指定页面，用于上机截图核对 */
     if (argc > 1 && strncmp(argv[1], "--screen=", 9) == 0) {
         int sid = atoi(argv[1] + 9);
-        if (sid >= 0 && sid <= SCREEN_ELDER_BRAIN) st.screen = (ScreenId)sid;
+        if (sid >= 0 && sid <= SCREEN_STUDY_REPORT) st.screen = (ScreenId)sid;
     }
     st.running = 1;
     st.need_redraw = 1;
@@ -1173,7 +1366,7 @@ int main(int argc, char **argv) {
         resume_native_launcher();
         return 1;
     }
-    ui_theme_init(st.wallpaper_theme);
+    ui_theme_apply_kid(st.kid_theme);
     gfx_build_wallpaper(st.wallpaper_theme);
     if (font_init(FONT_PATH) != 0) {
         fprintf(stderr, "Warning: failed to load %s, using fallback font\n", FONT_PATH);
@@ -1182,17 +1375,21 @@ int main(int argc, char **argv) {
         fprintf(stderr, "Warning: failed to open touch input\n");
     } else {
         touch_set_rotation(st.rot);
+        const char *gr = getenv("ZB_GRAB");
+        int want_grab = (gr && strcmp(gr, "1") == 0) ? 1 : 0;
+        int grab_ok = want_grab ? (touch_set_grab(1) == 0) : 0;
         char dev[64];
         int x0, x1, y0, y1;
         touch_get_info(dev, sizeof(dev), &x0, &x1, &y0, &y1);
-        fprintf(stderr, "Touch ready: %s X=[%d..%d] Y=[%d..%d] rot=%d grab=0\n",
-                dev, x0, x1, y0, y1, st.rot);
+        fprintf(stderr, "Touch ready: %s X=[%d..%d] Y=[%d..%d] rot=%d grab=%d\n",
+                dev, x0, x1, y0, y1, st.rot, grab_ok);
     }
 
     app_set_brightness(&st, st.brightness);
     app_update_sys_status(&st);
     app_sync_time_async();
     voice_hud_init();
+    screensaver_init();
 
     clock_app_init();
     weather_init();
@@ -1215,6 +1412,11 @@ int main(int argc, char **argv) {
     motion_init();
     game_init();
     settings_init();
+    wifi_app_init();
+    pet_init();
+    study_kids_init();
+    game_island_init();
+    wakeup_init();
     elder_med_init();
     elder_family_init();
     elder_news_init();
@@ -1236,6 +1438,16 @@ int main(int argc, char **argv) {
         }
     }
 
+    /* 开机触摸防抖保护窗口：默认 1500ms（仅清空启动前瞬间残留事件），可通过 ZB_BOOT_GUARD_MS 覆盖 */
+    uint64_t boot_guard_ms = 1500;
+    {
+        const char *bg = getenv("ZB_BOOT_GUARD_MS");
+        if (bg && bg[0]) {
+            long v = strtol(bg, NULL, 10);
+            if (v >= 0 && v <= 60000) boot_guard_ms = (uint64_t)v;
+        }
+    }
+
     g_ui_start_ms = monotonic_ms();
     g_last_activity_ms = g_ui_start_ms;
 
@@ -1245,13 +1457,13 @@ int main(int argc, char **argv) {
         TouchEvent evs[16];
         int nev = touch_poll(evs, 16);
 
-        /* 开机后触摸/电容按键保护窗口：goodix gt1x 上电初期会吐幻影事件，前 25 秒直接丢弃 */
-        if (!g_standby && st.now_ms - g_ui_start_ms < 25000) {
+        if (!g_standby && st.now_ms - g_ui_start_ms < boot_guard_ms) {
             nev = 0;
         }
 
         if (nev > 0) {
             g_last_activity_ms = st.now_ms;
+            screensaver_notify_activity(st.now_ms);
         }
 
         if (!g_standby && st.is_sleeping) {
@@ -1330,6 +1542,7 @@ int main(int argc, char **argv) {
             !storybook_is_playing()) {
             if (st.now_ms > g_last_activity_ms &&
                 (st.now_ms - g_last_activity_ms) >= (uint64_t)st.sleep_timeout_min * 60000ULL) {
+                if (screensaver_is_active()) screensaver_exit(&st);
                 app_enter_sleep(&st);
                 continue;
             }
@@ -1352,6 +1565,9 @@ int main(int argc, char **argv) {
             st.need_redraw = 1;
         }
         if (st.elder_mode) elder_family_voice_emergency_tick(&st);
+        if (voice_hud_is_active() && screensaver_is_active()) {
+            screensaver_exit(&st);
+        }
         if (voice_hud_is_session_busy()) {
             fm_pause_if_playing();
             zen_pause_if_playing();
@@ -1359,6 +1575,32 @@ int main(int argc, char **argv) {
             english_study_stop_audio();
             classical_study_stop_audio();
             storybook_stop_audio();
+        }
+
+        /* 若屏保激活，任意触摸或按键立即唤醒；语音键放行唤醒小智，其余事件消费防误触 */
+        if (screensaver_is_active() && nev > 0) {
+            int wake_saver = 0;
+            int keep_record_idx = -1;
+            for (int i = 0; i < nev; i++) {
+                if (evs[i].type == TOUCH_KEY_DOWN) {
+                    wake_saver = 1;
+                    if (evs[i].key_code == HW_KEY_RECORD) keep_record_idx = i;
+                } else if (evs[i].type == TOUCH_DOWN || evs[i].type == TOUCH_TAP ||
+                           evs[i].type == TOUCH_SWIPE_LEFT || evs[i].type == TOUCH_SWIPE_RIGHT ||
+                           evs[i].type == TOUCH_SWIPE_UP || evs[i].type == TOUCH_SWIPE_DOWN) {
+                    wake_saver = 1;
+                }
+            }
+            if (wake_saver) {
+                screensaver_exit(&st);
+                if (keep_record_idx >= 0) {
+                    TouchEvent rec = evs[keep_record_idx];
+                    evs[0] = rec;
+                    nev = 1;
+                } else {
+                    nev = 0;
+                }
+            }
         }
 
         for (int i = 0; i < nev && !g_standby; i++) {
@@ -1381,7 +1623,7 @@ int main(int argc, char **argv) {
                     continue;
                 }
                 if (evs[i].key_code == HW_KEY_RECORD) {
-                    /* OS IPC 0x39 already drives sair wakeup / barge-in directly; never double-fire sair_cmd.json */
+                    /* 默认 grab=0，OS IPC 0x39 直接驱动 sair 唤醒/打断，避免重复发两次 wakeup */
                     fm_pause_if_playing();
                     zen_pause_if_playing();
                     voice_hud_on_hw_button(st.now_ms);
@@ -1433,6 +1675,10 @@ int main(int argc, char **argv) {
                 continue;
             }
 
+            if (pet_float_handle_touch(&st, &evs[i])) {
+                continue;
+            }
+
             switch (st.screen) {
                 case SCREEN_HOME:        handle_home_event(&st, &evs[i]); break;
                 case SCREEN_CLOCK:       clock_app_handle_event(&st, &evs[i]); break;
@@ -1456,6 +1702,17 @@ int main(int argc, char **argv) {
                 case SCREEN_MOTION_GAME: motion_handle_event(&st, &evs[i]); break;
                 case SCREEN_GAME:        game_handle_event(&st, &evs[i]); break;
                 case SCREEN_SETTINGS:    settings_handle_event(&st, &evs[i]); break;
+                case SCREEN_WIFI:        wifi_app_handle_event(&st, &evs[i]); break;
+                case SCREEN_PET:         pet_handle_event(&st, &evs[i]); break;
+                case SCREEN_HUB_LEARN:
+                case SCREEN_HUB_AUDIO:
+                case SCREEN_HUB_TOOL:    hub_handle_event(&st, &evs[i]); break;
+                case SCREEN_GAME_ISLAND: game_island_handle_event(&st, &evs[i]); break;
+                case SCREEN_WAKEUP:      wakeup_handle_event(&st, &evs[i]); break;
+                case SCREEN_STUDY_HANZI:
+                case SCREEN_STUDY_MATH:
+                case SCREEN_STUDY_POEM:
+                case SCREEN_STUDY_REPORT: study_kids_handle_event(&st, &evs[i]); break;
                 case SCREEN_ELDER_MED:    elder_med_handle_event(&st, &evs[i]); break;
                 case SCREEN_ELDER_FAMILY: elder_family_handle_event(&st, &evs[i]); break;
                 case SCREEN_ELDER_NEWS:   elder_news_handle_event(&st, &evs[i]); break;
@@ -1480,11 +1737,18 @@ int main(int argc, char **argv) {
             case SCREEN_STORYBOOK:       storybook_tick(&st); break;
             case SCREEN_MOTION_GAME: motion_tick(&st); break;
             case SCREEN_GAME:        game_tick(&st); break;
+            case SCREEN_WIFI:        wifi_app_tick(&st); break;
+            case SCREEN_PET:         pet_tick(&st); break;
+            case SCREEN_GAME_ISLAND: game_island_tick(&st); break;
             case SCREEN_ELDER_MED:    elder_med_tick(&st); break;
             case SCREEN_ELDER_FAMILY: elder_family_tick(&st); break;
             case SCREEN_ELDER_NEWS:   elder_news_tick(&st); break;
             case SCREEN_ELDER_MEMOIR: elder_memoir_tick(&st); break;
             default: break;
+        }
+
+        if (screensaver_tick(&st)) {
+            st.need_redraw = 1;
         }
 
         if (!st.need_redraw && (st.now_ms - last_fb_guard_ms >= 200)) {
@@ -1495,6 +1759,15 @@ int main(int argc, char **argv) {
         }
 
         if (st.need_redraw) {
+            if (screensaver_is_active() && !st.is_sleeping) {
+                screensaver_render(&st);
+                clock_alarm_render_overlay(&st);
+                elder_med_render_overlay(&st);
+                fb_present();
+                st.need_redraw = 0;
+                usleep((useconds_t)loop_ms * 1000);
+                continue;
+            }
             switch (st.screen) {
                 case SCREEN_HOME:        render_home_dispatch(&st); break;
                 case SCREEN_CLOCK:       clock_app_render(&st); break;
@@ -1518,12 +1791,24 @@ int main(int argc, char **argv) {
                 case SCREEN_MOTION_GAME: motion_render(&st); break;
                 case SCREEN_GAME:        game_render(&st); break;
                 case SCREEN_SETTINGS:    settings_render(&st); break;
+                case SCREEN_WIFI:        wifi_app_render(&st); break;
+                case SCREEN_PET:         pet_render(&st); break;
+                case SCREEN_HUB_LEARN:
+                case SCREEN_HUB_AUDIO:
+                case SCREEN_HUB_TOOL:    hub_render(&st); break;
+                case SCREEN_GAME_ISLAND: game_island_render(&st); break;
+                case SCREEN_WAKEUP:      wakeup_render(&st); break;
+                case SCREEN_STUDY_HANZI:
+                case SCREEN_STUDY_MATH:
+                case SCREEN_STUDY_POEM:
+                case SCREEN_STUDY_REPORT: study_kids_render(&st); break;
                 case SCREEN_ELDER_MED:    elder_med_render(&st); break;
                 case SCREEN_ELDER_FAMILY: elder_family_render(&st); break;
                 case SCREEN_ELDER_NEWS:   elder_news_render(&st); break;
                 case SCREEN_ELDER_MEMOIR: elder_memoir_render(&st); break;
                 case SCREEN_ELDER_BRAIN:  elder_brain_render(&st); break;
             }
+            pet_float_draw(&st);
             if (voice_hud_is_active()) {
                 voice_hud_render(st.now_ms);
             }
@@ -1590,6 +1875,7 @@ int main(int argc, char **argv) {
     weather_shutdown();
     clock_app_shutdown();
 
+    assets_shutdown();
     touch_shutdown();
     font_shutdown();
     fb_shutdown();
@@ -1602,7 +1888,7 @@ int main(int argc, char **argv) {
 void zb_preview_home(AppState *st, int page, int theme) {
     st->wallpaper_theme = theme;
     st->home_page = page;
-    ui_theme_init(theme);
+    ui_theme_apply_kid(st->kid_theme);
     gfx_build_wallpaper(theme);
     if (getenv("ZB_HOME_RAIL")) g_home_rail = 1;
     render_home_dispatch(st);

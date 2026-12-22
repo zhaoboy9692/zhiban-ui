@@ -9,7 +9,8 @@ typedef enum {
     SFX_MUYU = 0,
     SFX_DING,
     SFX_ALARM,
-    SFX_DICE
+    SFX_DICE,
+    SFX_KEY_CLICK
 } SfxKind;
 
 void sound_fx_play(SfxKind kind);

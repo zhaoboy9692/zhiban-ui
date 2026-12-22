@@ -77,6 +77,44 @@ static const UiPalette P_SAGE = {
     },
 };
 
+/* ---------- 男宝：清爽蓝天白卡通 ---------- */
+static const UiPalette P_KID_BOY = {
+    "kid_boy",
+    rgb565(237, 248, 253), rgb565(220, 240, 251), /* #EDF8FD -> #DCF0FB */
+    rgb565(255, 255, 255), rgb565(229, 244, 253), /* #FFFFFF / #E5F4FD */
+    rgb565(144, 202, 249), rgb565(66, 165, 245),  /* #90CAF9 / #42A5F5 */
+    rgb565(29, 53, 87),    rgb565(69, 100, 132), rgb565(110, 138, 166), /* #1D3557 / #456484 / #6E8AA6 */
+    rgb565(30, 156, 230),  rgb565(223, 243, 254), rgb565(255, 255, 255), /* #1E9CE6 / #DFF3FE / #FFFFFF */
+    rgb565(38, 178, 122),  rgb565(236, 152, 42),  rgb565(226, 76, 92),
+    {
+        rgb565(223, 243, 254), rgb565(226, 248, 240), rgb565(255, 242, 224),
+        rgb565(232, 236, 254), rgb565(252, 234, 242), rgb565(232, 244, 248),
+    },
+    {
+        rgb565(22, 124, 198), rgb565(24, 138, 96),  rgb565(196, 114, 26),
+        rgb565(74, 88, 186),  rgb565(192, 68, 116), rgb565(42, 108, 146),
+    },
+};
+
+/* ---------- 女宝：梦幻樱花粉白卡通 ---------- */
+static const UiPalette P_KID_GIRL = {
+    "kid_girl",
+    rgb565(255, 244, 248), rgb565(255, 229, 239), /* #FFF4F8 -> #FFE5EF */
+    rgb565(255, 255, 255), rgb565(255, 235, 242), /* #FFFFFF / #FFEBF2 */
+    rgb565(244, 143, 177), rgb565(236, 64, 122),  /* #F48FB1 / #EC407A */
+    rgb565(74, 28, 51),    rgb565(120, 65, 94),  rgb565(158, 107, 132), /* #4A1C33 / #78415E / #9E6B84 */
+    rgb565(240, 82, 139),  rgb565(255, 227, 238), rgb565(255, 255, 255), /* #F0528B / #FFE3EE / #FFFFFF */
+    rgb565(232, 92, 142),  rgb565(232, 148, 56),  rgb565(214, 62, 88),
+    {
+        rgb565(255, 227, 238), rgb565(243, 229, 245), rgb565(255, 238, 224),
+        rgb565(227, 242, 253), rgb565(255, 228, 232), rgb565(244, 232, 242),
+    },
+    {
+        rgb565(206, 48, 106), rgb565(132, 68, 152), rgb565(198, 112, 42),
+        rgb565(42, 120, 178), rgb565(188, 52, 92),  rgb565(116, 64, 108),
+    },
+};
+
 static const UiPalette *const P_TABLE[4] = {&P_PAPER, &P_GRAPHITE, &P_CLAY, &P_SAGE};
 
 const UiPalette *UI = &P_PAPER;
@@ -93,6 +131,12 @@ void ui_theme_init(int theme_id) {
     UI = P_TABLE[theme_id];
     /* 石墨 / 苔绿 属于深色系 */
     g_ui_dark = (theme_id == 1 || theme_id == 3);
+}
+
+void ui_theme_apply_kid(int kid_theme) {
+    s_theme = kid_theme ? 5 : 4;
+    UI = kid_theme ? &P_KID_GIRL : &P_KID_BOY;
+    g_ui_dark = 0;
 }
 
 int ui_theme_id(void) { return s_theme; }

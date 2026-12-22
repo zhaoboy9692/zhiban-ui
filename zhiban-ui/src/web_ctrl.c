@@ -206,18 +206,62 @@ static void handle_status(int cfd, AppState *st) {
         total_mb = (unsigned long)((sv.f_blocks * (unsigned long long)sv.f_frsize) / (1024ULL * 1024ULL));
     }
 
-    char out[1024];
+    int th = 0, tm = 0, tp = 0, te = 0, ah = 0, am = 0, ap = 0, ae = 0;
+    study_log_get(&th, &tm, &tp, &te, &ah, &am, &ap, &ae);
+    char pet_e[64], title_e[64];
+    json_escape(pet_get_name(), pet_e, sizeof(pet_e));
+    json_escape(pet_get_title(), title_e, sizeof(title_e));
+    int g_left = (st->game_daily_limit > 0) ? (st->game_daily_limit - st->game_today_plays) : -1;
+    if (st->game_daily_limit > 0 && g_left < 0) g_left = 0;
+
+    char out[1536];
     snprintf(out, sizeof(out),
         "{\"ok\":true,\"ip\":\"%s\",\"battery_pct\":%d,\"charging\":%d,"
         "\"brightness\":%d,\"volume\":%d,\"theme\":%d,\"rot\":%d,"
+        "\"kid_theme\":%d,\"float_pet_on\":%d,"
+        "\"game_daily_limit\":%d,\"game_today_plays\":%d,\"game_left\":%d,"
+        "\"pet_name\":\"%s\",\"pet_level\":%d,\"pet_title\":\"%s\",\"pet_stars\":%d,"
+        "\"study_today\":{\"hanzi\":%d,\"math\":%d,\"poem\":%d,\"english\":%d},"
+        "\"study_total\":{\"hanzi\":%d,\"math\":%d,\"poem\":%d,\"english\":%d},"
         "\"elder_mode\":%d,\"autostart\":%d,\"sleep_min\":%d,\"is_sleeping\":%d,"
         "\"fm_playing\":%d,\"fm_name\":\"%s\",\"fm_status\":\"%s\","
         "\"unread_notifs\":%d,\"udisk_free_mb\":%lu,\"udisk_total_mb\":%lu}",
         st->ip_addr, st->battery_pct, st->battery_charging,
         st->brightness, settings_get_vol(), st->wallpaper_theme, st->rot,
+        st->kid_theme, st->float_pet_on,
+        st->game_daily_limit, st->game_today_plays, g_left,
+        pet_e, pet_get_level(), title_e, pet_get_stars(),
+        th, tm, tp, te, ah, am, ap, ae,
         st->elder_mode, settings_get_autostart(), st->sleep_timeout_min, st->is_sleeping,
         fm_play, fm_name_e, fm_stat_e, notify_unread_count(), free_mb, total_mb);
     send_json(cfd, 200, out);
+}
+
+static void handle_kid_cfg(int cfd, const char *body, AppState *st) {
+    int v = 0;
+    if (json_get_int(body, "kid_theme", &v)) {
+        st->kid_theme = v ? 1 : 0;
+        ui_theme_apply_kid(st->kid_theme);
+        gfx_build_wallpaper(st->wallpaper_theme);
+    }
+    if (json_get_int(body, "game_daily_limit", &v) && v >= 0 && v <= 99) {
+        st->game_daily_limit = v;
+    }
+    if (json_get_int(body, "reset_plays", &v) && v) {
+        st->game_today_plays = 0;
+    }
+    if (json_get_int(body, "float_pet_on", &v)) {
+        st->float_pet_on = v ? 1 : 0;
+    }
+    app_save_config(st);
+    st->need_redraw = 1;
+    send_json(cfd, 200, "{\"ok\":true}");
+}
+
+static void handle_pet_reset(int cfd, AppState *st) {
+    pet_reset_all();
+    st->need_redraw = 1;
+    send_json(cfd, 200, "{\"ok\":true,\"pet_level\":1,\"pet_stars\":50}");
 }
 
 static int handle_control(int cfd, const char *body, AppState *st) {
@@ -488,12 +532,34 @@ static void serve_webapp(int cfd, const char *path) {
     if (serve_disk_file(cfd, "/mnt/udisk/webapp/index.html", "text/html; charset=utf-8")) return;
     const char *fb =
         "<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>"
-        "<title>智伴助手</title><body style='font-family:sans-serif;padding:24px'>"
-        "<h2>智伴设备直连服务已就绪 (:9002)</h2>"
-        "<p>请部署 webapp/index.html 或使用手机「智伴助手 App」填入本机 IP 连接。</p>"
-        "<button onclick=\"fetch('/api/control',{method:'POST',body:JSON.stringify({action:'sleep'})})\">立即休眠</button> "
-        "<button onclick=\"fetch('/api/control',{method:'POST',body:JSON.stringify({action:'wake'})})\">唤醒屏幕</button>"
-        "</body>";
+        "<title>智伴学习与宠物工作台</title>"
+        "<style>body{font-family:sans-serif;background:#f4f9fc;color:#1d3557;margin:0;padding:16px}"
+        ".card{background:#fff;border-radius:16px;padding:16px;margin-bottom:14px;box-shadow:0 2px 8px rgba(0,0,0,.06)}"
+        "button{border:0;border-radius:10px;padding:10px 14px;margin:4px;background:#1e9ce6;color:#fff;font-size:15px}"
+        ".pink{background:#f0528b}.warn{background:#e65c52}.ok{background:#0e9e7e}</style>"
+        "<h2>智伴儿童学习与宠物工作台</h2>"
+        "<div class=card id=info>加载中...</div>"
+        "<div class=card><b>主题与悬浮宠物</b><br>"
+        "<button onclick=\"cfg({kid_theme:0})\">男宝蓝天版</button>"
+        "<button class=pink onclick=\"cfg({kid_theme:1})\">女宝粉甜版</button>"
+        "<button class=ok onclick=\"cfg({float_pet_on:1})\">开启悬浮宠物</button>"
+        "<button onclick=\"cfg({float_pet_on:0})\">关闭悬浮宠物</button></div>"
+        "<div class=card><b>防沉迷（每日游戏上限）</b><br>"
+        "<button onclick=\"cfg({game_daily_limit:3})\">3局</button>"
+        "<button onclick=\"cfg({game_daily_limit:5})\">5局</button>"
+        "<button onclick=\"cfg({game_daily_limit:10})\">10局</button>"
+        "<button onclick=\"cfg({game_daily_limit:0})\">不限</button>"
+        "<button class=ok onclick=\"cfg({reset_plays:1})\">重置今日局数</button></div>"
+        "<div class=card><b>宠物与电源</b><br>"
+        "<button class=warn onclick=\"if(confirm('确定重置宠物回 Lv.1?'))fetch('/api/pet_reset',{method:'POST'}).then(load)\">重置宠物等级</button>"
+        "<button onclick=\"fetch('/api/control',{method:'POST',body:JSON.stringify({action:'sleep'})})\">立即休眠</button>"
+        "<button onclick=\"fetch('/api/control',{method:'POST',body:JSON.stringify({action:'wake'})})\">唤醒屏幕</button></div>"
+        "<script>async function load(){let r=await fetch('/api/status');let d=await r.json();"
+        "info.innerHTML=`<b>宠物</b>：${d.pet_name} Lv.${d.pet_level}（${d.pet_title}） · 星星币：${d.pet_stars}<br>"
+        "<b>今日学习</b>：识字 ${d.study_today.hanzi} · 数学 ${d.study_today.math} · 古诗 ${d.study_today.poem} · 英语 ${d.study_today.english}<br>"
+        "<b>累计学习</b>：识字 ${d.study_total.hanzi} · 数学 ${d.study_total.math} · 古诗 ${d.study_total.poem} · 英语 ${d.study_total.english}<br>"
+        "<b>游戏防沉迷</b>：今日已玩 ${d.game_today_plays} 局，上限 ${d.game_daily_limit||'不限'}`}"
+        "async function cfg(o){await fetch('/api/kid_cfg',{method:'POST',body:JSON.stringify(o)});load()}load()</script>";
     send_resp(cfd, 200, "text/html; charset=utf-8", fb, strlen(fb));
 }
 static int handle_client(int cfd, AppState *st) {
@@ -572,6 +638,8 @@ static int handle_client(int cfd, AppState *st) {
         if (strcmp(target, "/notify") == 0 || strcmp(target, "/api/notify") == 0) handle_notify(cfd, body, st);
         else if (strcmp(target, "/api/control") == 0) deferred = handle_control(cfd, body, st);
         else if (strcmp(target, "/api/config") == 0) handle_config_post(cfd, qs ? qs : "", body, blen, st);
+        else if (strcmp(target, "/api/kid_cfg") == 0) handle_kid_cfg(cfd, body, st);
+        else if (strcmp(target, "/api/pet_reset") == 0) handle_pet_reset(cfd, st);
         else if (strcmp(target, "/api/files/delete") == 0) handle_file_delete(cfd, body, st);
         else send_json(cfd, 404, "{\"ok\":false,\"error\":\"not found\"}");
     } else {

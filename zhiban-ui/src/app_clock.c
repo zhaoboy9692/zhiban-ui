@@ -560,10 +560,21 @@ void clock_app_render(AppState *st) {
         struct tm tmv;
         localtime_r(&now, &tmv);
         static const char *wdays[7] = {"周日", "周一", "周二", "周三", "周四", "周五", "周六"};
-        char tbuf[32], dbuf[64];
-        snprintf(tbuf, sizeof(tbuf), "%02d:%02d", tmv.tm_hour, tmv.tm_min);
-        snprintf(dbuf, sizeof(dbuf), "%d年%d月%d日  %s", tmv.tm_year + 1900, tmv.tm_mon + 1,
-                 tmv.tm_mday, wdays[tmv.tm_wday % 7]);
+        char tbuf[32], dbuf[80];
+        const char *period = app_time_period_zh(tmv.tm_hour);
+        if (st->time_12h) {
+            int hh = tmv.tm_hour % 12;
+            if (hh == 0) hh = 12;
+            snprintf(tbuf, sizeof(tbuf), "%02d:%02d", hh, tmv.tm_min);
+            snprintf(dbuf, sizeof(dbuf), "%s  ·  %d年%d月%d日  %s", period,
+                     tmv.tm_year + 1900, tmv.tm_mon + 1,
+                     tmv.tm_mday, wdays[tmv.tm_wday % 7]);
+        } else {
+            snprintf(tbuf, sizeof(tbuf), "%02d:%02d", tmv.tm_hour, tmv.tm_min);
+            snprintf(dbuf, sizeof(dbuf), "%s  ·  %d年%d月%d日  %s", period,
+                     tmv.tm_year + 1900, tmv.tm_mon + 1,
+                     tmv.tm_mday, wdays[tmv.tm_wday % 7]);
+        }
 
         gfx_draw_text_centered((Rect){0, 148, w, 120}, tbuf, 96, UI->ink);
         /* 大号数字再叠一层，模拟半粗 */

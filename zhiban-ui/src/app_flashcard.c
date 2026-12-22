@@ -335,8 +335,13 @@ void flashcard_handle_event(AppState *st, const TouchEvent *ev) {
             g_flipped = !g_flipped;
             st->need_redraw = 1;
         } else if (rect_contains(btns[2], ev->x, ev->y)) {
-            if (g_tab == 0 && g_word_idx < MAX_WORDS) g_mastered_words[g_word_idx] ^= 1;
-            else if (g_tab == 1 && g_poem_idx < MAX_POEMS) g_mastered_poems[g_poem_idx] ^= 1;
+            if (g_tab == 0 && g_word_idx < MAX_WORDS) {
+                g_mastered_words[g_word_idx] ^= 1;
+                if (g_mastered_words[g_word_idx]) study_log_add(3);
+            } else if (g_tab == 1 && g_poem_idx < MAX_POEMS) {
+                g_mastered_poems[g_poem_idx] ^= 1;
+                if (g_mastered_poems[g_poem_idx]) study_log_add(2);
+            }
             sound_fx_play(SFX_DING);
             st->need_redraw = 1;
         } else if (rect_contains(btns[3], ev->x, ev->y)) {
@@ -352,6 +357,7 @@ void flashcard_handle_event(AppState *st, const TouchEvent *ev) {
                     if (g_math_opts[i] == g_math_ans) {
                         g_math_right++;
                         g_math_streak++;
+                        study_log_add(1);
                         sound_fx_play(SFX_DING);
                     } else {
                         g_math_streak = 0;

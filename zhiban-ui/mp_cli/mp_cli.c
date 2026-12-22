@@ -521,9 +521,82 @@ static int cmd_launcher_ctl(int do_pause) {
     return 0;
 }
 
+typedef int (*get_cfg_fn)(const char *key, char *val, int len);
+typedef int (*set_cfg_fn)(const char *key, const char *val, int len);
+typedef int (*sync_cfg_fn)(void);
+
+static void *open_apconfig(void) {
+    preload_deps();
+    dlopen("/lib/libgcc_s.so.1", RTLD_NOW | RTLD_GLOBAL);
+    dlopen("/usr/lib/libconfigpart.so", RTLD_NOW | RTLD_GLOBAL);
+    void *h = dlopen("/usr/lib/libapconfig.so", RTLD_NOW | RTLD_GLOBAL);
+    if (!h) h = dlopen("libapconfig.so", RTLD_NOW | RTLD_GLOBAL);
+    return h;
+}
+
+static int cmd_get_cfg(int argc, char **argv) {
+    if (argc < 3) {
+        out_str("MP_ERR:args\n");
+        return 1;
+    }
+    void *cfglib = open_apconfig();
+    if (!cfglib) {
+        out_str("MP_ERR:dlopen\n");
+        return 1;
+    }
+    get_cfg_fn f_get = (get_cfg_fn)dlsym(cfglib, "get_config");
+    if (!f_get) {
+        dlclose(cfglib);
+        out_str("MP_ERR:sym\n");
+        return 1;
+    }
+    char buf[256];
+    for (int i = 0; i < 256; i++) buf[i] = 0;
+    int rc = f_get(argv[2], buf, 255);
+    dlclose(cfglib);
+    if (rc < 0) {
+        out_str("MP_ERR:get_cfg\n");
+        return 1;
+    }
+    out_str(buf);
+    out_str("\n");
+    return 0;
+}
+
+static int cmd_set_cfg(int argc, char **argv) {
+    if (argc < 4) {
+        out_str("MP_ERR:args\n");
+        return 1;
+    }
+    void *cfglib = open_apconfig();
+    if (!cfglib) {
+        out_str("MP_ERR:dlopen\n");
+        return 1;
+    }
+    set_cfg_fn f_set = (set_cfg_fn)dlsym(cfglib, "set_config");
+    sync_cfg_fn f_sync = (sync_cfg_fn)dlsym(cfglib, "sync_config");
+    if (!f_set) {
+        dlclose(cfglib);
+        out_str("MP_ERR:sym\n");
+        return 1;
+    }
+    int vlen = (int)strlen(argv[3]) + 1;
+    int rc = f_set(argv[2], argv[3], vlen);
+    if (rc >= 0 && f_sync) {
+        f_sync();
+    }
+    dlclose(cfglib);
+    if (rc < 0) {
+        out_str("MP_ERR:set_cfg\n");
+        return 1;
+    }
+    out_str("SET_CFG_OK\n");
+    return 0;
+}
+
 int main(int argc, char **argv) {
     if (argc < 2) {
-        out_str("Usage: mp_cli vol [0..40] | mp_cli pcm <sample_rate> | mp_cli cap [rate] [sec] | mp_cli pause_launcher | mp_cli resume_launcher\n");
+        out_str("Usage: mp_cli vol [0..40] | mp_cli pcm <sample_rate> | mp_cli cap [rate] [sec] | mp_cli pause_launcher | mp_cli resume_launcher | mp_cli get_cfg <key> | mp_cli set_cfg <key> <val>\n");
         return 1;
     }
     if (strcmp(argv[1], "vol") == 0) {
@@ -543,6 +616,12 @@ int main(int argc, char **argv) {
     }
     if (strcmp(argv[1], "resume_launcher") == 0) {
         return cmd_launcher_ctl(0);
+    }
+    if (strcmp(argv[1], "get_cfg") == 0) {
+        return cmd_get_cfg(argc, argv);
+    }
+    if (strcmp(argv[1], "set_cfg") == 0) {
+        return cmd_set_cfg(argc, argv);
     }
     out_str("MP_ERR:args\n");
     return 1;

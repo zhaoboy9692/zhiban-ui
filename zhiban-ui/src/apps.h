@@ -42,7 +42,21 @@ typedef enum {
     SCREEN_ELDER_FAMILY,
     SCREEN_ELDER_NEWS,
     SCREEN_ELDER_MEMOIR,
-    SCREEN_ELDER_BRAIN
+    SCREEN_ELDER_BRAIN,
+    /* Wi-Fi Settings */
+    SCREEN_WIFI,
+    /* Kids OS 3D Cartoon Screens */
+    SCREEN_PET,
+    SCREEN_HUB_LEARN,
+    SCREEN_HUB_AUDIO,
+    SCREEN_HUB_TOOL,
+    SCREEN_GAME_ISLAND,
+    SCREEN_WAKEUP,
+    /* Kids Study Modules */
+    SCREEN_STUDY_HANZI,
+    SCREEN_STUDY_MATH,
+    SCREEN_STUDY_POEM,
+    SCREEN_STUDY_REPORT
 } ScreenId;
 
 #define TOPBAR_H 66
@@ -53,8 +67,16 @@ typedef struct {
     int elder_mode;      /* 0=standard desktop, 1=elder big-font companion */
     int elder_page;      /* 0..1 */
     int wallpaper_theme; /* 0..3 */
+    int kid_theme;             /* 0=男宝蓝天版, 1=女宝粉甜版 */
+    int game_daily_limit;       /* 3/5/10/0(不限), 默认 5 */
+    int game_today_date;        /* YYYYMMDD */
+    int game_today_plays;       /* 今日已玩局数 */
+    int game_today_reward_mask; /* 按游戏独立记录今日已领星星位掩码 (每游戏每天仅 1 次, +1 星星) */
+    int float_pet_on;           /* 桌面悬浮宠物开关: 1=开启(默认), 0=关闭 */
     int rot;
     int brightness;
+    int time_12h;          /* 0=24h (default), 1=12h */
+    int saver_timeout_sec; /* 0=off, 30/45/60/120/300 sec */
     int sleep_timeout_min; /* 0=never, 1/3/5/10 min auto screen-off */
     int is_sleeping;       /* 1=backlight off low-power sleep */
     int battery_pct;
@@ -99,6 +121,7 @@ void app_system_reboot(AppState *st);
 void app_system_poweroff(AppState *st);
 int  app_handle_back_to_home(AppState *st);
 void app_sync_time_async(void);
+const char *app_time_period_zh(int hour);
 
 /* 1. Clock & Pomodoro */
 void clock_app_init(void);
@@ -123,6 +146,7 @@ void weather_handle_event(AppState *st, const TouchEvent *ev);
 void weather_tick(AppState *st);
 void weather_render(AppState *st);
 void weather_get_brief(char *out, size_t len);
+void weather_refresh_if_needed(void);
 
 /* 3. Network FM */
 void fm_init(void);
@@ -342,6 +366,65 @@ void elder_brain_init(void);
 void elder_brain_shutdown(void);
 void elder_brain_handle_event(AppState *st, const TouchEvent *ev);
 void elder_brain_render(AppState *st);
+
+/* 20. Wi-Fi Settings (paginated scan + on-screen full keyboard) */
+void wifi_app_init(void);
+void wifi_app_on_enter(AppState *st);
+void wifi_app_tick(AppState *st);
+void wifi_app_handle_event(AppState *st, const TouchEvent *ev);
+void wifi_app_render(AppState *st);
+const char *wifi_app_current_ssid(void);
+#ifdef ZB_PREVIEW
+void wifi_app_preview_seed(void);
+#endif
+
+/* 21. Pet Companion (奶糖犬) */
+void pet_init(void);
+void pet_tick(AppState *st);
+void pet_handle_event(AppState *st, const TouchEvent *ev);
+void pet_render(AppState *st);
+int  pet_get_stars(void);
+void pet_add_stars(int delta);
+void pet_reset_all(void);
+const char *pet_get_name(void);
+int  pet_get_level(void);
+const char *pet_get_title(void);
+void pet_float_draw(AppState *st);
+int  pet_float_handle_touch(AppState *st, const TouchEvent *ev);
+#ifdef ZB_PREVIEW
+void pet_preview_show_levelup(void);
+void pet_preview_set(int species, int panda_scene, int modal);
+void pet_preview_set_dress(int species, int panda_scene, int dress);
+void pet_preview_float_tap(AppState *st);
+#endif
+
+/* 22. Kids Secondary Hub Menus (学习乐园 / 听读乐园 / 宝宝工具) */
+void hub_handle_event(AppState *st, const TouchEvent *ev);
+void hub_render(AppState *st);
+
+/* 23. Game Island (8 mini-games including 6 built-in kids games) */
+void game_island_init(void);
+void game_island_tick(AppState *st);
+void game_island_handle_event(AppState *st, const TouchEvent *ev);
+void game_island_render(AppState *st);
+#ifdef ZB_PREVIEW
+void game_island_preview_limit(void);
+#endif
+
+/* 24. Wakeup Word & Sensitivity Settings */
+void wakeup_init(void);
+void wakeup_handle_event(AppState *st, const TouchEvent *ev);
+void wakeup_render(AppState *st);
+const char *wakeup_current_label(void);
+
+/* 25. Kids Study (趣味识字 / 凑十法数学 / 古诗接龙 / 学习成长报告 & 打卡) */
+void study_kids_init(void);
+void study_kids_handle_event(AppState *st, const TouchEvent *ev);
+void study_kids_render(AppState *st);
+/* kind: 0=识字, 1=数学, 2=古诗, 3=英语 */
+void study_log_add(int kind);
+void study_log_get(int *t_hanzi, int *t_math, int *t_poem, int *t_en,
+                   int *tot_hanzi, int *tot_math, int *tot_poem, int *tot_en);
 
 #ifdef __cplusplus
 }

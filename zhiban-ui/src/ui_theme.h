@@ -48,6 +48,7 @@ extern const UiPalette *UI;
 extern int g_ui_dark;
 
 void ui_theme_init(int theme_id);
+void ui_theme_apply_kid(int kid_theme); /* 0=男宝蓝天白卡通, 1=女宝樱花粉白卡通 */
 const UiPalette *ui_theme_palette(int theme_id);   /* 0 纸白 / 1 石墨 / 2 陶土 / 3 苔绿 */
 int  ui_theme_id(void);
 const char *ui_theme_name(void);

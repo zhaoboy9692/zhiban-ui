@@ -427,6 +427,7 @@ void english_study_handle_event(AppState *st, const TouchEvent *ev) {
                     g_right++; g_streak++;
                     if (g_stars[cur] < 3) g_stars[cur]++;
                     if (g_wrong[cur] > 0) g_wrong[cur]--;
+                    study_log_add(3);
                     sound_fx_play(SFX_DING);
                 } else {
                     g_streak = 0;

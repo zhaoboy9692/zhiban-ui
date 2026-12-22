@@ -1,10 +1,8 @@
 {
-  "name": "智伴助手",
-  "short_name": "智伴",
-  "description": "智伴机器人免电脑手机控制与配置 App",
+  "name": "智伴宝宝工作台",
+  "short_name": "智伴宝宝",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#f6f3ee",
-  "theme_color": "#1d5b4c",
-  "orientation": "portrait"
+  "background_color": "#eef8fd",
+  "theme_color": "#1e9ce6"
 }

@@ -97,6 +97,7 @@ static void *sfx_thread(void *arg) {
     if (kind == SFX_DING) total_samples = 5400;
     else if (kind == SFX_ALARM) total_samples = 14400;
     else if (kind == SFX_DICE) total_samples = 3600;
+    else if (kind == SFX_KEY_CLICK) total_samples = 1080; /* 45ms @ 24kHz */
 
     int16_t *pcm = (int16_t *)malloc((size_t)total_samples * sizeof(int16_t));
     if (!pcm) {
@@ -121,6 +122,12 @@ static void *sfx_thread(void *arg) {
                 float env = expf(-lt * 10.0f);
                 val = sinf(6.28318f * 1046.5f * lt) * env * 16000.0f;
             }
+        } else if (kind == SFX_KEY_CLICK) {
+            /* 清脆柔和的短「滴」按键音：2ms 快速起音防爆音 + 指数衰减 */
+            float attack = (i < 48) ? ((float)i / 48.0f) : 1.0f;
+            float env = attack * expf(-t * 55.0f);
+            val = (0.65f * sinf(6.28318f * 1100.0f * t) +
+                   0.35f * sinf(6.28318f * 1650.0f * t)) * env * 13000.0f;
         } else {
             float env = expf(-((float)(i % 900) / (float)sr) * 45.0f);
             float n = (float)((rand() & 255) - 128) / 128.0f;
