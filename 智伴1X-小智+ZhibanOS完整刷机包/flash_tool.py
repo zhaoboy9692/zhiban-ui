@@ -225,8 +225,16 @@ exec /var/upgrade/run_ui.sh
 """
 
 TEST_SH = """#!/bin/sh
-# 智伴 1X 统一开机自启（telnetd + 小智 xwebd + 预置WiFi兜底 + ZhibanOS 桌面）
+# 智伴 1X 统一开机自启（telnetd + 看门狗守护 + 纯ADB模式 + 小智 xwebd + 预置WiFi兜底 + ZhibanOS 桌面）
 busybox telnetd -p 23 -l /bin/sh
+
+if [ -x /var/upgrade/watchdog_guard.sh ]; then
+    /var/upgrade/watchdog_guard.sh </dev/null >/dev/null 2>&1 &
+fi
+
+if [ -x /var/upgrade/pure_adb.sh ]; then
+    /var/upgrade/pure_adb.sh </dev/null >/dev/null 2>&1 &
+fi
 
 if [ -x /var/upgrade/xwebd ]; then
     cd /var/upgrade && ./xwebd -d
@@ -251,11 +259,54 @@ touch /var/upgrade/.boot_alive_marker 2>/dev/null
 exit 0
 """
 
-REBOOT_GUARD_SH = """#!/bin/sh
-# 拦截原厂 manager 因 smart_player 连不上原版 sair 触发的软看门狗误重启
-# 主动重启（ZhibanOS / adb reboot）均直接调用 /sbin/reboot，不受影响
-echo "$(cat /proc/uptime 2>/dev/null | awk '{print $1}') blocked manager soft-watchdog reboot (ppid=$PPID)" > /tmp/blocked_reboot.log 2>/dev/null
-exit 0
+WATCHDOG_GUARD_SH = r"""#!/bin/sh
+# 直接修改共享内存 /dev/shm/app_running_list 禁用 sair 与 smart_player 的软看门狗
+# app_info 结构体大小 0x188 (392B)，name 在 +4，soft_watchdog_forbid 在 +0x78 (120)
+# 注意：BusyBox strings -o 输出的是八进制偏移，必须用 $((0$oct)) 转换为十进制
+SHM=/dev/shm/app_running_list
+
+disable_wd() {
+    target="$1"
+    [ -f "$SHM" ] || return 0
+    strings -o "$SHM" 2>/dev/null | while read -r oct name; do
+        [ "$name" = "$target" ] || continue
+        name_off=$((0$oct))
+        [ "$name_off" -ge 4 ] || continue
+        entry_off=$((name_off - 4))
+        [ $((entry_off % 392)) -eq 0 ] || continue
+        forbid_off=$((entry_off + 120))
+        printf '\001' | dd of="$SHM" bs=1 seek="$forbid_off" count=1 conv=notrunc 2>/dev/null
+    done
+}
+
+while :; do
+    if [ -f "$SHM" ]; then
+        disable_wd sair
+        disable_wd smart_player
+    fi
+    sleep 3
+done
+"""
+
+PURE_ADB_SH = r"""#!/bin/sh
+# 开机 12 秒后将 USB 切换为纯 ADB 模式 (10d6:0c01)，避免 macOS 下与 mass_storage 冲突掉线
+USB=/sys/class/android_usb/android0
+sleep 12
+[ -d "$USB" ] || exit 0
+
+echo 0 > "$USB/enable" 2>/dev/null
+echo 10d6 > "$USB/idVendor" 2>/dev/null
+echo 0c01 > "$USB/idProduct" 2>/dev/null
+echo adb > "$USB/functions" 2>/dev/null
+echo 1 > "$USB/enable" 2>/dev/null
+
+if ! pidof adbd >/dev/null 2>&1; then
+    if [ -x /usr/bin/adbd ]; then
+        /usr/bin/adbd </dev/null >/dev/null 2>&1 &
+    else
+        adbd </dev/null >/dev/null 2>&1 &
+    fi
+fi
 """
 
 
@@ -433,8 +484,9 @@ def flash_one(serial, wifi_ssid=None, wifi_psk="", keep_identity=False, no_reboo
         "boot_ui.sh": BOOT_UI_SH,
         "test.sh": TEST_SH,
         "boot_watchdog.sh": BOOT_WATCHDOG_SH,
+        "watchdog_guard.sh": WATCHDOG_GUARD_SH,
+        "pure_adb.sh": PURE_ADB_SH,
         "prewifi.sh": PREWIFI_SH,
-        "reboot": REBOOT_GUARD_SH,
     }
     for fname, content in scripts.items():
         ok, err = push_text_file(content, f"{UPGRADE}/{fname}", serial)
@@ -443,7 +495,8 @@ def flash_one(serial, wifi_ssid=None, wifi_psk="", keep_identity=False, no_reboo
 
     clean_cmd = (
         f"chmod 755 {UPGRADE}/run_ui.sh {UPGRADE}/boot_ui.sh {UPGRADE}/test.sh "
-        f"{UPGRADE}/boot_watchdog.sh {UPGRADE}/prewifi.sh {UPGRADE}/reboot; "
+        f"{UPGRADE}/boot_watchdog.sh {UPGRADE}/watchdog_guard.sh {UPGRADE}/pure_adb.sh {UPGRADE}/prewifi.sh; "
+        f"rm -f {UPGRADE}/reboot; "
         f"touch {UPGRADE}/.boot_alive_marker; echo 0 > {UPGRADE}/.boot_crash_count; "
         f"rm -f {UPGRADE}/xiaozhi.log {UPGRADE}/xwebd.log {UPGRADE}/crash.log {UPGRADE}/sair.pid"
     )
@@ -541,7 +594,8 @@ def restore_factory(serial):
     log(f"\n[{mac}] 正在一键卸载小智与 ZhibanOS，恢复原厂系统...")
     adb_shell("killall mp_cli zhiban_ui xwebd 2>/dev/null", serial=serial)
     adb_shell(
-        f"rm -rf {UPGRADE}/zhiban_ui {UPGRADE}/mp_cli {UPGRADE}/mp_cli.real {UPGRADE}/reboot {UPGRADE}/webapp "
+        f"rm -rf {UPGRADE}/zhiban_ui {UPGRADE}/mp_cli {UPGRADE}/mp_cli.real {UPGRADE}/reboot "
+        f"{UPGRADE}/watchdog_guard.sh {UPGRADE}/pure_adb.sh {UPGRADE}/webapp "
         f"{UPGRADE}/run_ui.sh {UPGRADE}/boot_ui.sh {UPGRADE}/prewifi.sh {UPGRADE}/prewifi.conf "
         f"{UPGRADE}/xwebd {UPGRADE}/sair {UPGRADE}/sair_backup {UPGRADE}/test.sh "
         f"{UPGRADE}/boot_watchdog.sh {UPGRADE}/xwplug-* {UPGRADE}/.client_id {UPGRADE}/.ws_config "

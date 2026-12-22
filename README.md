@@ -2,6 +2,14 @@
 
 > **本仓库为博主「李明殊」的作品**，包含智伴机器人 1X（GS705B）的 ZhibanOS 第三方桌面源码、电脑端 Studio 管理平台、手机直连后台、小智语音集成组件以及完整一键刷机包。
 
+> **📖 深度实测文档**：请先阅读 **[GS705B-固件分析与避坑修复指南.md](./GS705B-固件分析与避坑修复指南.md)**，内含整盘 GPT 分区表、无损备份、五大核心 Bug 根因与终极修复方案（含免原厂 App 配网与 `zig cc` 交叉编译命令）。
+>
+> **本 Fork 新增修复一览**：
+> 1. **共享内存看门狗守护（`watchdog_guard.sh`）**：精准置位 `/dev/shm/app_running_list` 中 `sair` / `smart_player` 的 `soft_watchdog_forbid`，根治未联网 74 秒反复重启与锁屏卡死；
+> 2. **开机纯 ADB 模式（`pure_adb.sh`）**：自动切换 `10d6:0c01` 纯 ADB，解决 macOS 下 `mass_storage,adb` 掉线与抢手速弹窗问题；
+> 3. **恢复机身物理按键**：修复 `event2`（`goodix-ts`）上的音量加/减、返回、录制键监听（180ms 防抖 + 音量 OSD 提示条）；
+> 4. **唤醒词勘误与文档补全**：确认 `200907` 固件原生唤醒词为「智伴智伴」，补全无损全盘备份、免 App 配网与切回原厂救砖步骤。
+
 ## 下载完整刷机包
 
 请前往本仓库 **[Releases](https://github.com/howill-tech/zhiban-ui/releases)** 页面下载最新刷机包压缩包（`zhiban-1x-xiaozhi-zhibanos-flash-package.zip`），解压后查看包内的 `00-请先看我-刷机与使用全攻略.md`，按说明双击对应系统的「一键刷机」脚本即可。
