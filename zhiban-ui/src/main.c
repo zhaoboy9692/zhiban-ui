@@ -2,6 +2,7 @@
 #include "assets.h"
 #include "elder_common.h"
 #include "kid_theme.h"
+#include "lcd_wash.h"
 #include "screensaver.h"
 #include "voice_hud.h"
 
@@ -103,7 +104,7 @@ void app_load_config(AppState *st) {
     st->home_page = 0;
     st->elder_mode = 0;
     st->elder_page = 0;
-    st->sleep_timeout_min = 0;
+    st->sleep_timeout_min = 5;
     st->is_sleeping = 0;
     FILE *f = fopen(CONF_PATH, "r");
     if (!f) return;
@@ -432,12 +433,14 @@ void app_enter_sleep(AppState *st) {
     ebook_tts_stop();
     voice_hud_trigger_abort();
     st->is_sleeping = 1;
+    gfx_clear(rgb565(0, 0, 0));
+    fb_present();
 #ifndef ZB_PREVIEW
     write_int_file(BACKLIGHT_BRIGHTNESS, 0);
     write_int_file(BACKLIGHT_POWER, 4);
     write_int_file(KEY_BACKLIGHT_PATH, 0);
 #endif
-    fprintf(stderr, "Power: entered sleep (screen off)\n");
+    fprintf(stderr, "Power: entered sleep (black frame + screen off)\n");
 }
 
 void app_wake_from_sleep(AppState *st) {
@@ -1352,10 +1355,15 @@ int main(int argc, char **argv) {
     memset(&st, 0, sizeof(st));
     app_load_config(&st);
     st.screen = SCREEN_HOME;
-    /* 调试：--screen=N 直接进入指定页面，用于上机截图核对 */
-    if (argc > 1 && strncmp(argv[1], "--screen=", 9) == 0) {
-        int sid = atoi(argv[1] + 9);
-        if (sid >= 0 && sid <= SCREEN_STUDY_REPORT) st.screen = (ScreenId)sid;
+    /* 调试：--screen=N 或 --wash / --screen=wash 直接进入指定页面 */
+    int cli_wash = 0;
+    if (argc > 1) {
+        if (strcmp(argv[1], "--wash") == 0 || strcmp(argv[1], "--screen=wash") == 0) {
+            cli_wash = 1;
+        } else if (strncmp(argv[1], "--screen=", 9) == 0) {
+            int sid = atoi(argv[1] + 9);
+            if (sid >= 0 && sid <= SCREEN_STUDY_REPORT) st.screen = (ScreenId)sid;
+        }
     }
     st.running = 1;
     st.need_redraw = 1;
@@ -1423,6 +1431,8 @@ int main(int argc, char **argv) {
     elder_memoir_init();
     elder_brain_init();
     web_ctrl_init();
+    lcd_wash_init();
+    if (cli_wash) lcd_wash_start(&st, 20);
     elder_record_activity("开机就绪");
 
     uint64_t last_sys_ms = 0;
@@ -1470,7 +1480,8 @@ int main(int argc, char **argv) {
             web_ctrl_tick(&st);
             clock_alarm_bg_tick(&st);
             elder_med_bg_tick(&st);
-            int wake = (clock_alarm_is_ringing() || elder_med_is_ringing());
+            voice_hud_tick(st.now_ms);
+            int wake = (clock_alarm_is_ringing() || elder_med_is_ringing() || voice_hud_is_active());
             for (int i = 0; i < nev && !wake; i++) {
                 if (evs[i].type == TOUCH_DOWN || evs[i].type == TOUCH_TAP ||
                     evs[i].type == TOUCH_KEY_DOWN) {
@@ -1537,7 +1548,7 @@ int main(int argc, char **argv) {
         clock_alarm_bg_tick(&st);
         elder_med_bg_tick(&st);
         elder_family_bg_tick(&st);
-        if (st.sleep_timeout_min > 0 && !st.is_sleeping && !voice_hud_is_active() &&
+        if (!lcd_wash_is_active() && st.sleep_timeout_min > 0 && !st.is_sleeping && !voice_hud_is_active() &&
             !clock_alarm_is_ringing() && !elder_med_is_ringing() && st.screen != SCREEN_VIDEO &&
             !storybook_is_playing()) {
             if (st.now_ms > g_last_activity_ms &&
@@ -1575,6 +1586,14 @@ int main(int argc, char **argv) {
             english_study_stop_audio();
             classical_study_stop_audio();
             storybook_stop_audio();
+        }
+
+        /* 洗屏模式激活时，独占事件处理并屏蔽屏保 */
+        if (lcd_wash_is_active()) {
+            for (int i = 0; i < nev; i++) {
+                lcd_wash_handle_event(&st, &evs[i]);
+            }
+            nev = 0;
         }
 
         /* 若屏保激活，任意触摸或按键立即唤醒；语音键放行唤醒小智，其余事件消费防误触 */
@@ -1747,7 +1766,11 @@ int main(int argc, char **argv) {
             default: break;
         }
 
-        if (screensaver_tick(&st)) {
+        if (lcd_wash_is_active()) {
+            if (lcd_wash_tick(&st)) {
+                st.need_redraw = 1;
+            }
+        } else if (screensaver_tick(&st)) {
             st.need_redraw = 1;
         }
 
@@ -1759,6 +1782,13 @@ int main(int argc, char **argv) {
         }
 
         if (st.need_redraw) {
+            if (lcd_wash_is_active() && !st.is_sleeping) {
+                lcd_wash_render(&st);
+                fb_present();
+                st.need_redraw = 0;
+                usleep(20000);
+                continue;
+            }
             if (screensaver_is_active() && !st.is_sleeping) {
                 screensaver_render(&st);
                 clock_alarm_render_overlay(&st);

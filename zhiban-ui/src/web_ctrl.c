@@ -1,4 +1,5 @@
 #include "apps.h"
+#include "lcd_wash.h"
 #include "voice_hud.h"
 
 #include <arpa/inet.h>
@@ -262,6 +263,38 @@ static void handle_pet_reset(int cfd, AppState *st) {
     pet_reset_all();
     st->need_redraw = 1;
     send_json(cfd, 200, "{\"ok\":true,\"pet_level\":1,\"pet_stars\":50}");
+}
+
+static int handle_action(int cfd, const char *body, AppState *st) {
+    char act[32] = "";
+    if (!json_get_str(body, "action", act, sizeof(act))) {
+        send_json(cfd, 400, "{\"ok\":false,\"error\":\"missing action\"}");
+        return 0;
+    }
+    if (strcmp(act, "lcd_wash") == 0) {
+        int stop = 0, mins = 20;
+        json_get_int(body, "stop", &stop);
+        json_get_int(body, "minutes", &mins);
+        if (stop) {
+            lcd_wash_stop(st, 0);
+            send_json(cfd, 200, "{\"ok\":true,\"lcd_wash\":false}");
+        } else {
+            lcd_wash_start(st, mins > 0 ? mins : 20);
+            send_json(cfd, 200, "{\"ok\":true,\"lcd_wash\":true}");
+        }
+        return 0;
+    }
+    if (strcmp(act, "sleep") == 0) {
+        send_json(cfd, 200, "{\"ok\":true,\"action\":\"sleep\"}");
+        return 1;
+    }
+    if (strcmp(act, "wake") == 0) {
+        app_wake_from_sleep(st);
+        send_json(cfd, 200, "{\"ok\":true,\"action\":\"wake\"}");
+        return 0;
+    }
+    send_json(cfd, 400, "{\"ok\":false,\"error\":\"unknown action\"}");
+    return 0;
 }
 
 static int handle_control(int cfd, const char *body, AppState *st) {
@@ -637,6 +670,7 @@ static int handle_client(int cfd, AppState *st) {
     } else if (strcmp(method, "POST") == 0) {
         if (strcmp(target, "/notify") == 0 || strcmp(target, "/api/notify") == 0) handle_notify(cfd, body, st);
         else if (strcmp(target, "/api/control") == 0) deferred = handle_control(cfd, body, st);
+        else if (strcmp(target, "/api/action") == 0) deferred = handle_action(cfd, body, st);
         else if (strcmp(target, "/api/config") == 0) handle_config_post(cfd, qs ? qs : "", body, blen, st);
         else if (strcmp(target, "/api/kid_cfg") == 0) handle_kid_cfg(cfd, body, st);
         else if (strcmp(target, "/api/pet_reset") == 0) handle_pet_reset(cfd, st);

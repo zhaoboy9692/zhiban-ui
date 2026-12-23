@@ -98,10 +98,12 @@ void screensaver_enter(AppState *st) {
     if (!st || g_active) return;
     g_active = 1;
     g_saved_brightness = st->brightness;
-    int dim = st->brightness / 2;
-    if (dim < 180) dim = (st->brightness < 180) ? st->brightness : 180;
+    int dim = st->brightness / 3;
+    if (dim < 35) dim = 35;
+    if (dim > st->brightness) dim = st->brightness;
     write_bl(BL_POWER_PATH, 0);
     write_bl(BL_BRIGHTNESS_PATH, dim);
+    fprintf(stderr, "Screensaver: entered (saved_bl=%d, dim=%d)\n", g_saved_brightness, dim);
 
     g_dx = g_dy = g_target_dx = g_target_dy = 0.0f;
     g_scale_l = g_scale_r = g_target_sl = g_target_sr = 1.0f;
@@ -124,6 +126,7 @@ void screensaver_exit(AppState *st) {
         write_bl(BL_POWER_PATH, 0);
         write_bl(BL_BRIGHTNESS_PATH, g_saved_brightness);
     }
+    fprintf(stderr, "Screensaver: exited (restored_bl=%d)\n", g_saved_brightness);
     st->need_redraw = 1;
 }
 

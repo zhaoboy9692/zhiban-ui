@@ -7,3 +7,4 @@ __pycache__/
 *.tmp
 zhiban-ui/toolchain/
 zhiban-ui/build/
+zhiban-ui/build_arm/

@@ -228,10 +228,43 @@ static void scan_dir_mp3(const char *dir, int depth) {
     closedir(d);
 }
 
+static const char *strip_num_prefix(const char *s) {
+    if (!s) return "";
+    const char *p = s;
+    if (*p >= '0' && *p <= '9') {
+        while (*p >= '0' && *p <= '9') p++;
+        if ((*p == '-' || *p == '_' || *p == '.') && p[1] != '\0') {
+            p++;
+            while (*p == ' ') p++;
+            return p;
+        }
+    }
+    return s;
+}
+
 static int cmp_song(const void *a, const void *b) {
     const SongItem *sa = (const SongItem *)a;
     const SongItem *sb = (const SongItem *)b;
-    return strcasecmp(sa->title, sb->title);
+    const char *pa = sa->title;
+    const char *pb = sb->title;
+    while (*pa && *pb) {
+        if (*pa >= '0' && *pa <= '9' && *pb >= '0' && *pb <= '9') {
+            unsigned long na = 0, nb = 0;
+            while (*pa >= '0' && *pa <= '9') { na = na * 10 + (unsigned long)(*pa - '0'); pa++; }
+            while (*pb >= '0' && *pb <= '9') { nb = nb * 10 + (unsigned long)(*pb - '0'); pb++; }
+            if (na != nb) return (na < nb) ? -1 : 1;
+        } else {
+            unsigned char ca = (unsigned char)*pa;
+            unsigned char cb = (unsigned char)*pb;
+            if (ca >= 'A' && ca <= 'Z') ca += 'a' - 'A';
+            if (cb >= 'A' && cb <= 'Z') cb += 'a' - 'A';
+            if (ca != cb) return (ca < cb) ? -1 : 1;
+            pa++;
+            pb++;
+        }
+    }
+    if (*pa != *pb) return (*pa == '\0') ? -1 : 1;
+    return strcasecmp(sa->path, sb->path);
 }
 
 static void ensure_tf_mounted_quick(void) {
@@ -381,7 +414,7 @@ static void *lrc_fetch_thread(void *arg) {
     if (!studio[0]) {
         pthread_mutex_lock(&g_zlock);
         if (req->seq == g_lrc_req_seq) {
-            snprintf(g_lrc_status, sizeof(g_lrc_status), "请开启电脑 Studio (3001) 以自动搜索歌词");
+            g_lrc_status[0] = '\0';
             g_lrc_dirty = 1;
         }
         g_lrc_fetching = 0;
@@ -1159,8 +1192,8 @@ static void render_vinyl_and_lyrics(Rect stage, int angle, int energy,
         if (next_t[0]) gfx_draw_text(tx, stage.y + 168, next_t, 19, COL_MUTED);
         (void)cur_lrc;
     } else {
-        gfx_draw_text(tx, stage.y + 106, cur_t[0] ? cur_t : "暂无本地 .lrc 歌词", 21, COL_CYAN);
-        gfx_draw_text(tx, stage.y + 144, "点底部「搜歌词」或电脑上传同名 .mp3 自动匹配", 17, COL_MUTED);
+        gfx_draw_text(tx, stage.y + 106, cur_t[0] ? cur_t : "开心听儿歌 · 快乐陪伴", 21, COL_CYAN);
+        gfx_draw_text(tx, stage.y + 144, "切换下方「歌曲列表」可选全部 100 首儿歌", 17, COL_MUTED);
     }
 }
 
@@ -1239,9 +1272,9 @@ static void render_full_lyrics(Rect stage, int lrc_cnt, int cur_lrc, const int b
         }
     } else {
         gfx_draw_text_centered((Rect){stage.x + 20, stage.y + 84, stage.w - 40, 40},
-                               fallback[0] ? fallback : "暂无同步歌词", 22, COL_CYAN);
+                               fallback[0] ? fallback : "开心听儿歌 · 快乐陪伴", 22, COL_CYAN);
         gfx_draw_text_centered((Rect){stage.x + 20, stage.y + 130, stage.w - 40, 32},
-                               "点击底部「搜歌词」自动从网易云/LRCLIB匹配歌词", 18, COL_MUTED);
+                               "左右切歌或点击右上「歌曲列表」选曲", 18, COL_MUTED);
     }
     /* Subtle bottom bass strip */
     int gw = stage.w - 40;
@@ -1311,7 +1344,7 @@ static void zen_render_fullscreen(AppState *st) {
     tot_ms = g_total_play_ms;
     pthread_mutex_unlock(&g_zlock);
 
-    const char *title = g_songs[g_song_idx].title;
+    const char *title = strip_num_prefix(g_songs[g_song_idx].title);
     const char *line = cur_t[0] ? cur_t : (lstat[0] ? lstat : title);
     (void)energy;
 
@@ -1460,9 +1493,9 @@ void zen_render(AppState *st) {
         } else {
             snprintf(sub_info, sizeof(sub_info), "%d/%d · %s · 音量 %d%%",
                      g_song_idx + 1, g_song_count,
-                     lstat[0] ? lstat : "支持自动在线搜歌词", (g_sys_vol * 100) / 40);
+                     lstat[0] ? lstat : "本地精选儿歌", (g_sys_vol * 100) / 40);
         }
-        const char *title = g_songs[g_song_idx].title;
+        const char *title = strip_num_prefix(g_songs[g_song_idx].title);
         const char *main_line = cur_t[0] ? cur_t : lstat;
 
         if (g_vis_mode == 0) {
@@ -1535,7 +1568,7 @@ void zen_render(AppState *st) {
             if (!sel) gfx_stroke_round_rect(list_box.x + 12, ry, list_box.w - 34, LIST_ROW_H, 12, 1, UI->hairline);
 
             char row_s[112];
-            snprintf(row_s, sizeof(row_s), "%d. %s", i + 1, g_songs[i].title);
+            snprintf(row_s, sizeof(row_s), "%d. %s", i + 1, strip_num_prefix(g_songs[i].title));
             gfx_draw_text(list_box.x + 24, ry + 15, row_s, 20, tc);
 
             if (g_songs[i].has_lrc) {
