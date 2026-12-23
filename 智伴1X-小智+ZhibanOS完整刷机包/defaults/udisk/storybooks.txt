@@ -1,0 +1,127 @@
+# ZhibanOS Kids Edition 24册双语绘本与睡前故事
+BOOK|ebook|1|Little Bunny's Sunny Day|小兔子的晴朗一天
+PAGE|0|Good morning, sun! Little Bunny wakes up early.|早安，太阳公公！小兔子一大早就醒啦。|morning 早晨 · wake up 醒来|
+PAGE|0|The sky is blue and the grass is green.|天空蓝蓝的，小草绿绿的。|sky 天空 · grass 草地|
+PAGE|0|Hop, hop, hop! Bunny jumps to the carrot garden.|跳呀跳！小兔子蹦蹦跳跳来到胡萝卜园。|hop 蹦跳 · garden 花园|
+PAGE|0|Hello, little bird! Let us sing a happy song.|你好，小鸟！我们一起唱首快乐的歌吧。|bird 小鸟 · song 歌曲|
+PAGE|0|Bunny shares a sweet carrot with his friend. What a nice day!|小兔子和朋友分享甜胡萝卜。多美好的一天！|share 分享 · sweet 甜的|
+BOOK|ebook|1|Good Morning, Farm!|早安，小农场
+PAGE|1|The sun rises over the red farm barn.|太阳从红色的农场谷仓后升起来了。|rise 升起 · barn 谷仓|
+PAGE|1|Peep, peep! Three yellow chicks look for food.|叽叽叽！三只黄色小鸡正在找食物。|chick 小鸡 · food 食物|
+PAGE|1|Moo, moo! The big cow drinks cool water.|哞哞！大奶牛喝着清凉的泉水。|cow 奶牛 · drink 喝|
+PAGE|1|Quack, quack! Little ducks swim in the pond.|嘎嘎嘎！小鸭子在池塘里欢快游泳。|duck 鸭子 · swim 游泳|
+PAGE|1|Everyone on the farm says: Hello, new day!|农场里的每个小伙伴都说：你好，新的一天！|everyone 大家 · farm 农场|
+BOOK|ebook|2|Max and the Red Kite|麦克斯和红风筝
+PAGE|2|Today is windy and warm. Max goes to the park.|今天微风习习很温暖，麦克斯去公园玩。|windy 有风的 · park 公园|
+PAGE|2|He holds a bright red kite with a long tail.|他手里拿着一只拖着长尾巴的红风筝。|kite 风筝 · tail 尾巴|
+PAGE|2|Run fast, Max! Up, up goes the kite into the clouds.|快跑呀麦克斯！风筝越飞越高，飞进云朵里。|run fast 快跑 · cloud 云朵|
+PAGE|2|Look! His friend Lily comes with a yellow kite.|看！好朋友莉莉带着一只黄风筝走过来。|come 过来 · bright 明亮的|
+PAGE|2|Two kites dance together in the blue sky. Sharing makes play twice as fun!|两只风筝在蓝天里一起跳舞，分享让快乐翻倍！|together 一起 · twice 两倍|
+BOOK|ebook|2|Little Bear's Bakery|小熊的面包店
+PAGE|3|Little Bear opens his cozy bakery at seven o'clock.|小熊在七点整打开了他温馨的小面包店。|cozy 温馨的 · bakery 面包店|
+PAGE|3|First, he bakes five warm apple pies. Smell so good!|首先，他烤了五个热乎乎的苹果派，真香呀！|bake 烘焙 · smell 闻起来|
+PAGE|3|Knock, knock! Little Fox says: May I have one pie, please?|咚咚咚！小狐狸说：请问可以给我一个派吗？|please 请 · polite 礼貌的|
+PAGE|3|Sure! Here you are, says Bear with a big smile.|当然可以！给你，小熊带着大大的微笑说道。|smile 微笑 · sure 当然|
+PAGE|3|Thank you, Little Bear! Kind words make the bakery shine.|谢谢你，小熊！礼貌的话语让面包店闪闪发光。|kind 友善的 · shine 发光|
+BOOK|ebook|3|Mia's Starry Space Trip|米娅的星空之旅
+PAGE|4|Mia loves watching bright stars through her small window.|米娅喜欢透过小窗户仰望闪亮的星星。|through 透过 · window 窗户|
+PAGE|4|Tonight, she imagines riding a silver rocket into space.|今晚，她想象自己乘着银色火箭飞向太空。|imagine 想象 · rocket 火箭|
+PAGE|4|Whoosh! She waves at the smiling moon and a ringed planet.|嗖！她向微笑的月亮和带光环的行星挥手。|planet 行星 · wave 挥手|
+PAGE|4|Stars twinkle like diamonds across the quiet dark sky.|星星像钻石一样在宁静的夜空中眨眼睛。|twinkle 闪烁 · quiet 宁静的|
+PAGE|4|Earth looks like a blue marble. Mia whispers: I love our home!|地球像一颗蓝色玻璃球，米娅轻声说：我爱我们的家园！|earth 地球 · whisper 轻声说|
+BOOK|ebook|3|The Brave Little Boat|勇敢的小帆船
+PAGE|5|A small white sailboat wants to cross the wide blue sea.|一艘白色小帆船想要横渡宽阔的蓝色大海。|sailboat 帆船 · wide 宽阔的|
+PAGE|5|At first, the waves splash high and the wind blows strong.|起初，海浪拍得高高的，海风呼呼地吹着。|wave 海浪 · strong 强劲的|
+PAGE|5|Do not be afraid! A friendly whale swims beside the boat.|别害怕！一头友善的鲸鱼游在小船身旁。|afraid 害怕的 · whale 鲸鱼|
+PAGE|5|Soon the clouds clear, and a golden lighthouse guides the way.|很快乌云散开，一座金色灯塔照亮了前行的路。|lighthouse 灯塔 · guide 指引|
+PAGE|5|The little boat reaches the sunny island. Being brave feels great!|小帆船抵达了阳光小岛。鼓起勇气的感觉真棒！|reach 到达 · island 小岛|
+BOOK|ebook|1|Brush Your Teeth, Dino!|小恐龙爱刷牙
+PAGE|0|Little Dino eats sweet berries and drinks warm milk.|小恐龙吃了甜甜的浆果，喝了暖暖的牛奶。|berry 浆果 · milk 牛奶|
+PAGE|0|Brush up, brush down! White bubbles dance on his teeth.|上刷刷，下刷刷！白泡泡在牙齿上跳舞。|brush 刷 · teeth 牙齿|
+PAGE|0|Rinse with cool water. Now his smile shines like a star!|用清水漱漱口，现在他的笑容像星星一样闪亮！|rinse 漱口 · shine 闪亮|
+PAGE|0|Clean teeth make Dino healthy and happy every day.|干净的牙齿让小恐龙每天健康又开心。|clean 干净的 · healthy 健康的|
+BOOK|ebook|1|Panda's Bamboo Picnic|大熊猫的竹林野餐
+PAGE|1|Baby Panda packs crisp green bamboo and red apples.|大熊猫宝宝装好了脆绿的竹子和红红的苹果。|bamboo 竹子 · apple 苹果|
+PAGE|1|He spreads a yellow picnic mat under the tall trees.|他在高高的大树下铺开一张黄色的野餐垫。|picnic 野餐 · yellow 黄色|
+PAGE|1|Little Rabbit and Little Puppy come to play together.|小兔子和小奶糖犬都跑来一起玩啦。|rabbit 兔子 · puppy 小狗|
+PAGE|1|Yummy! Sharing snacks with good friends is the best.|真美味！和好朋友分享零食是最棒的事。|yummy 美味 · friend 朋友|
+BOOK|ebook|1|Wash Your Hands!|洗手泡泡魔法
+PAGE|3|After playing with blocks, our little hands get dusty.|玩完积木后，我们的小手变得脏兮兮的啦。|hand 手 · play 玩耍|
+PAGE|3|Turn on the tap and rub pink soap between your fingers.|打开水龙头，在指缝间揉出粉色的肥皂泡泡。|soap 肥皂 · finger 手指|
+PAGE|3|Pop, pop! All the tiny germs swim away with the water.|啪啪！所有看不见的小细菌都顺着水流走啦。|bubble 泡泡 · water 水|
+PAGE|3|Dry with a soft towel. Clean hands are ready for lunch!|用软软的小毛巾擦干，干净小手可以开饭啦！|towel 毛巾 · lunch 午饭|
+BOOK|ebook|1|Colors in the Rainbow|彩虹里的七种颜色
+PAGE|2|After a gentle rain, a big rainbow arches in the sky.|一阵小雨过后，一道大彩虹挂在天空上。|rain 下雨 · rainbow 彩虹|
+PAGE|2|Red like a strawberry, orange like a juicy tangerine.|红得像草莓，橙得像多汁的小橘子。|red 红色 · orange 橙色|
+PAGE|2|Yellow like the warm sun, green like the spring leaves.|黄得像温暖的太阳，绿得像春天的嫩叶。|yellow 黄色 · green 绿色|
+PAGE|2|Blue like the ocean and purple like sweet grapes. So pretty!|蓝得像大海，紫得像甜甜的葡萄，真漂亮呀！|blue 蓝色 · purple 紫色|
+BOOK|ebook|1|Count with Little Cat|和小猫一起数一数
+PAGE|1|One red balloon floats up into the sunny morning sky.|一个红气球飘上了阳光明媚的清晨天空。|one 一 · balloon 气球|
+PAGE|1|Two cute butterflies dance around the pink flowers.|两只可爱的蝴蝶在粉色花朵旁翩翩起舞。|two 二 · butterfly 蝴蝶|
+PAGE|1|Three little fish blow round bubbles in the clear pond.|三条小鱼在清澈的池塘里吐出圆圆的泡泡。|three 三 · fish 小鱼|
+PAGE|1|Four, five, six! Little Cat loves counting everything.|四、五、六！小猫最喜欢数身边的每一样东西。|count 数数 · love 喜欢|
+BOOK|ebook|2|Puppy Goes to Kindergarten|奶糖犬上幼儿园
+PAGE|3|Sugar Puppy puts on his little blue backpack today.|今天奶糖犬背上了他可爱的小蓝书包。|backpack 书包 · today 今天|
+PAGE|3|He waves goodbye to Mom and walks in with a big smile.|他向妈妈挥手说再见，笑着走进幼儿园。|goodbye 再见 · smile 微笑|
+PAGE|3|He builds a tall castle and sings songs with new friends.|他和好朋友一起搭高高城堡、唱快乐的歌。|castle 城堡 · sing 唱歌|
+PAGE|3|Kindergarten is full of fun! Puppy is so brave.|幼儿园里真好玩呀！奶糖犬真是勇敢的好宝宝。|brave 勇敢的 · fun 有趣的|
+BOOK|bedtime|1|The Moon Boat Lullaby|月亮船的晚安曲
+PAGE|6|Night has come softly. The golden moon floats like a quiet little boat.|夜幕轻轻降临，金色的弯月像一艘安静的小船飘在夜空。|softly 轻轻地 · float 漂浮|
+PAGE|6|One by one, tiny stars put on their silver blankets and yawn.|一颗接一颗，小星星盖上银色小被子，打起了哈欠。|blanket 毯子 · yawn 打哈欠|
+PAGE|6|The night breeze hums a gentle lullaby to every tree and flower.|晚风对着每一棵小树和花朵，轻哼着温柔的摇篮曲。|breeze 微风 · lullaby 摇篮曲|
+PAGE|6|Close your eyes, dear child. The moon boat will guard your sweet dreams. Good night.|闭上眼睛吧宝贝，月亮船会守护你的甜梦。晚安。|sweet dream 甜梦 · good night 晚安|
+BOOK|bedtime|1|Ollie the Sleepy Owl|爱数星星的小猫头鹰
+PAGE|7|High in an old pine tree sits Ollie, a fluffy little brown owl.|在一棵老松树高高的枝头，坐着毛茸茸的小猫头鹰奥利。|pine tree 松树 · fluffy 毛茸茸的|
+PAGE|7|Every evening, Ollie counts ten glowing stars to help his forest friends sleep.|每天傍晚，奥利都会数出十颗亮星星，哄森林小伙伴入睡。|count 数数 · forest 森林|
+PAGE|7|Little squirrel curls up tight. Little deer rests beside the quiet stream.|小松鼠卷成毛球睡着了，小鹿也在安静的小溪边休息。|squirrel 松鼠 · rest 休息|
+PAGE|7|Hoo, hoo, whispers Ollie. Everything is safe and calm. Sleep well tonight.|咕咕，奥利轻声呢喃：一切平安又宁静，今晚好梦。|safe 平安的 · calm 平静的|
+BOOK|bedtime|2|The Cloud Pillow Factory|云朵枕头工厂
+PAGE|8|Far above the rainbow, friendly cloud sheep make the softest pillows in the sky.|在彩虹高高的上方，温柔的云朵绵羊制作着最柔软的枕头。|pillow 枕头 · soft 柔软的|
+PAGE|8|They mix a spoon of moonlight with a pinch of warm evening wind.|它们把一勺月光和一缕温暖的晚风轻轻揉在一起。|moonlight 月光 · warm 温暖的|
+PAGE|8|Each night, a tiny cloud drifts down to make your pillow extra cozy.|每天夜晚，都会有一朵小云飘下来，让你的枕头格外蓬松。|drift 飘浮 · cozy 舒适的|
+PAGE|8|Rest your head and breathe slowly. Tomorrow will be bright and joyful.|枕好小脑袋慢慢呼吸吧，明天一定是明亮又快乐的一天。|breathe 呼吸 · tomorrow 明天|
+BOOK|bedtime|2|Lumi's Little Lantern|萤火虫的小灯笼
+PAGE|9|In the summer meadow lives Lumi, a tiny firefly with a golden lantern.|夏日草地上住着一只叫露米的小萤火虫，提着金色的小灯笼。|meadow 草地 · firefly 萤火虫|
+PAGE|9|When dusk arrives, Lumi flies past the lily pond to say good night to the frogs.|黄昏来临时，露米飞过莲花池塘，向小青蛙道一声晚安。|dusk 黄昏 · lantern 灯笼|
+PAGE|9|Her warm glow reminds lost ladybugs where their leafy homes are.|她温暖的微光，指引着晚归的小瓢虫找到树叶上的家。|glow 微光 · leaf 树叶|
+PAGE|9|Finally Lumi dims her tiny light on a soft petal and falls fast asleep.|最后，露米在柔软的花瓣上调暗灯光，甜甜地进入了梦乡。|petal 花瓣 · asleep 睡着的|
+BOOK|bedtime|3|Baby Whale's Dream Sea|鲸鱼宝宝的梦之海
+PAGE|5|Beneath the starry ocean, a baby blue whale swims gently beside his mother.|在星光映照的大海深处，蓝鲸宝宝轻轻游在妈妈身旁。|beneath 在……下方 · gently 温柔地|
+PAGE|5|Bubbles rise like tiny pearls, carrying quiet songs across the blue water.|泡泡像小珍珠一样升起，带着轻柔的歌声飘过蔚蓝海水。|bubble 泡泡 · pearl 珍珠|
+PAGE|5|Silver fish slow down and hide among the swaying sea grass for the night.|银色小鱼放慢脚步，躲进摇曳的海草丛里准备过夜。|sway 摇曳 · slow down 放慢|
+PAGE|5|Mother whale hums a deep, peaceful note, and baby whale drifts into dreamland.|鲸鱼妈妈哼起低沉安稳的调子，鲸鱼宝宝慢慢游进了梦乡。|peaceful 安详的 · dreamland 梦乡|
+BOOK|bedtime|3|The Forest Dream Train|森林火车去梦乡
+PAGE|9|At nine o'clock, a tiny wooden train puffs softly through the sleeping woods.|九点钟到了，一列小木头火车轻声穿过沉睡的森林。|wooden 木制的 · woods 树林|
+PAGE|9|Its golden windows glow warmly, and its wheels whisper: shh, shh, sleep now.|金色车窗透出暖光，车轮轻声吟唱着：嘘，嘘，快睡吧。|wheel 车轮 · whisper 轻声说|
+PAGE|9|Every carriage carries happy memories from today, wrapped in starry light.|每节车厢都满载着今天开心的回忆，裹在温柔的星光里。|carriage 车厢 · memory 回忆|
+PAGE|9|All aboard for Dream Station! Close your eyes and enjoy the gentle ride.|梦乡号列车发车啦！闭上眼睛，享受这趟温柔的旅程吧。|station 车站 · gentle 温柔的|
+BOOK|bedtime|1|The Sleepy Little Panda|打哈欠的小熊猫
+PAGE|7|The evening breeze rustles softly through the quiet bamboo forest.|温柔的晚风轻轻吹过安静的竹林。|evening 傍晚 · quiet 安静的|
+PAGE|7|Little Panda finishes his last sweet bamboo leaf and stretches his paws.|小熊猫啃完最后一片甜竹叶，伸了一个大大的懒腰。|stretch 伸懒腰 · paw 小爪子|
+PAGE|7|He climbs onto his mossy bed and hugs a fluffy cloud pillow.|他爬上软软的小床，紧紧抱住毛茸茸的云朵枕头。|bed 小床 · hug 拥抱|
+PAGE|7|Good night, moon! Good night, baby! Sweet dreams all night long.|晚安月亮，晚安宝贝！祝你整晚都有香甜的美梦。|dream 美梦 · night 夜晚|
+BOOK|bedtime|1|Good Night, Little Train|晚安，蓝色小火车
+PAGE|9|All day long, the little blue train carried toys across the sunny hills.|一整天里，蓝色小火车载着玩具翻过阳光灿烂的小山丘。|train 火车 · hill 山丘|
+PAGE|9|Now the sky turns deep blue and golden stars wake up one by one.|现在天空变成了深蓝色，金色的小星星一颗颗醒来了。|star 星星 · sky 天空|
+PAGE|9|Choo, choo, whispers the train as it parks inside its warm wooden shed.|呜呜，小火车轻声说着，慢慢开进了温暖的木头车库。|whisper 轻声说 · warm 温暖的|
+PAGE|9|Rest your wheels, little train. Tomorrow brings a brand new adventure.|歇歇车轮吧小火车，明天还有全新的快乐冒险呢。|rest 休息 · tomorrow 明天|
+BOOK|bedtime|1|The Star Who Found a Friend|找朋友的小星星
+PAGE|6|High in the velvet sky, one tiny star felt a little shy at night.|在高高的夜空中，有一颗小小的星星晚上觉得有点害羞。|tiny 小小的 · shy 害羞的|
+PAGE|6|She blinked her golden light, and another star blinked right back!|她眨了眨金色的眼睛，另一颗小星星立刻也回眨了一下！|blink 眨眼 · golden 金色的|
+PAGE|6|Soon, a hundred little stars held hands and sang a gentle night song.|很快，一百颗小星星手拉手，唱起了温柔的晚安歌。|sing 唱歌 · gentle 温柔的|
+PAGE|6|With friends beside you, the night is warm, cozy, and never lonely.|有好朋友陪在身旁，夜晚总是暖暖的、甜甜的，一点不孤单。|friend 朋友 · cozy 舒适的|
+BOOK|bedtime|1|Bunny's Soft Moon Cake|小兔子的月亮蛋糕
+PAGE|8|Little Bunny looks up at the round yellow moon and giggles softly.|小兔子仰望圆圆的黄月亮，开心地咯咯笑了起来。|moon 月亮 · giggle 咯咯笑|
+PAGE|8|It looks just like a fluffy honey cake floating in the quiet sky!|月亮看起来就像一块飘在安静夜空里的松软蜂蜜蛋糕！|cake 蛋糕 · honey 蜂蜜|
+PAGE|8|Bunny tucks into her warm blanket and shares a bite in her dream.|小兔子钻进暖暖的被窝里，在梦里和小伙伴分享了一口。|blanket 被子 · share 分享|
+PAGE|8|Close your eyes gently, little one. Sweetness awaits in dreamland.|轻轻闭上眼睛吧小宝贝，甜蜜的好梦正在等你呢。|close eyes 闭眼 · sweet 甜蜜的|
+BOOK|bedtime|2|Little Duck's Rainy Song|小鸭子的雨点歌
+PAGE|5|Pitter, patter! Soft evening rain taps gently on the green lotus leaves.|滴答滴答！温柔的夜雨轻轻敲打着绿色的荷叶。|rain 雨 · leaf 叶子|
+PAGE|5|Little Duck sits cozy in her warm nest, listening to the peaceful rhythm.|小鸭子舒服地窝在暖暖的巢里，听着安宁的雨声节奏。|nest 小窝 · listen 聆听|
+PAGE|5|Drop by drop, the rain washes the whole garden clean and fresh.|一滴又一滴，小雨把整个花园洗得干干净净、清清爽爽。|garden 花园 · fresh 清新的|
+PAGE|5|Sleep tight, little duck. The morning sun will greet you with a rainbow.|安心睡吧小鸭子，明早太阳公公会带着彩虹向你问好。|sleep tight 安心睡 · rainbow 彩虹|
+BOOK|bedtime|1|Sweet Dreams, Sugar Puppy|晚安，奶糖小狗
+PAGE|6|Sugar Puppy curls up on his soft cloud rug after a joyful day of play.|快乐玩耍了一整天后，奶糖小狗蜷缩在软软的云朵地毯上。|puppy 小狗 · rug 地毯|
+PAGE|6|He yawns a tiny yawn and wags his fluffy tail one last time.|他打了一个小小的哈欠，最后轻轻摇了摇毛茸茸的小尾巴。|yawn 打哈欠 · tail 尾巴|
+PAGE|6|The night lamp glows like a warm little star beside his cozy bed.|床边的小夜灯像一颗温暖的小星星，发出柔和的微光。|lamp 夜灯 · glow 发光|
+PAGE|6|Good night, Sugar Puppy! Good night, dear baby! See you in the morning.|晚安，奶糖小狗！晚安，亲爱的宝贝！明天早上见。|good night 晚安 · morning 早晨|
