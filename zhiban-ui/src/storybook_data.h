@@ -1,7 +1,7 @@
 #ifndef STORYBOOK_DATA_H
 #define STORYBOOK_DATA_H
 
-#define MAX_STORY_BOOKS 24
+#define MAX_STORY_BOOKS 64
 #define MAX_STORY_PAGES 8
 
 typedef struct {

@@ -1,4 +1,4 @@
-# ZhibanOS Kids Edition 24册双语绘本与睡前故事
+# ZhibanOS Kids Edition 50册双语绘本与睡前故事
 BOOK|ebook|1|Little Bunny's Sunny Day|小兔子的晴朗一天
 PAGE|0|Good morning, sun! Little Bunny wakes up early.|早安，太阳公公！小兔子一大早就醒啦。|morning 早晨 · wake up 醒来|
 PAGE|0|The sky is blue and the grass is green.|天空蓝蓝的，小草绿绿的。|sky 天空 · grass 草地|
@@ -125,3 +125,133 @@ PAGE|6|Sugar Puppy curls up on his soft cloud rug after a joyful day of play.|�
 PAGE|6|He yawns a tiny yawn and wags his fluffy tail one last time.|他打了一个小小的哈欠，最后轻轻摇了摇毛茸茸的小尾巴。|yawn 打哈欠 · tail 尾巴|
 PAGE|6|The night lamp glows like a warm little star beside his cozy bed.|床边的小夜灯像一颗温暖的小星星，发出柔和的微光。|lamp 夜灯 · glow 发光|
 PAGE|6|Good night, Sugar Puppy! Good night, dear baby! See you in the morning.|晚安，奶糖小狗！晚安，亲爱的宝贝！明天早上见。|good night 晚安 · morning 早晨|
+BOOK|ebook|1|The Three Little Pigs|三只小猪
+PAGE|24|Three little pigs build their own houses in the woods.|三只小猪在树林里各自盖起了新房子。|pig 小猪 · house 房子|
+PAGE|24|The first builds with straw, and the second with sticks.|老大用稻草盖房，老二用木棍盖房。|straw 稻草 · stick 木棍|
+PAGE|24|The third little pig works hard and builds a strong brick house.|小弟不怕辛苦，盖了一座结实的砖头房。|brick 砖头 · strong 结实的|
+PAGE|24|The big wolf huffs and puffs, but the brick house keeps them safe!|大灰狼使劲吹，却吹不倒砖房，三只小猪都很安全！|wolf 狼 · safe 安全的|
+BOOK|ebook|1|Little Red Riding Hood|小红帽
+PAGE|25|Little Red wears her red hood to visit Grandma.|小红帽戴上红斗篷，提着篮子去看望外婆。|hood 斗篷 · grandma 外婆|
+PAGE|25|She walks through the sunny forest with sweet cakes.|她提着香甜的小蛋糕，走过阳光明媚的森林。|forest 森林 · cake 蛋糕|
+PAGE|25|A sly wolf tries to trick her, so she stays alert.|狡猾的大灰狼想骗她，小红帽保持警惕不轻信。|trick 欺骗 · alert 警惕|
+PAGE|25|A kind hunter helps them, and Grandma hugs Little Red tightly.|善良的猎人赶跑了大灰狼，外婆紧紧抱住了小红帽。|hunter 猎人 · hug 拥抱|
+BOOK|ebook|1|The Ugly Duckling|丑小鸭
+PAGE|26|A gray duckling looks different from his yellow brothers.|一只灰毛小鸭子和黄毛哥哥们长得不一样。|duckling 小鸭 · different 不同的|
+PAGE|26|He feels lonely and walks away across the snowy field.|他觉得很孤单，独自走过漫长寒冷的冬天。|lonely 孤单的 · winter 冬天|
+PAGE|26|Spring arrives, and he sees his reflection in the clear lake.|春天来了，他在清澈的湖水里看见了自己的倒影。|spring 春天 · lake 湖水|
+PAGE|26|He is not an ugly duckling, he is a graceful white swan!|原来他不是丑小鸭，而是一只优雅洁白的白天鹅！|swan 天鹅 · graceful 优雅的|
+BOOK|ebook|1|The Tortoise and the Hare|龟兔赛跑
+PAGE|27|The fast hare laughs at the slow little tortoise.|跑得很快的小兔子嘲笑慢慢爬的小乌龟。|tortoise 乌龟 · hare 野兔|
+PAGE|27|They start a race from the big tree to the hill.|他们比赛从大树下跑到前面的小山坡。|race 比赛 · hill 小山坡|
+PAGE|27|The proud hare takes a nap under a shady tree.|骄傲的小兔子跑了一半，竟然在树荫下睡起了大觉。|proud 骄傲的 · nap 打盹|
+PAGE|27|The steady tortoise keeps going and wins first place!|踏实的小乌龟一步一步坚持到底，赢得了第一名！|steady 踏实的 · win 赢得|
+BOOK|ebook|1|The Crow and the Pitcher|乌鸦喝水
+PAGE|28|A thirsty crow finds a tall jar with little water.|一只口渴的乌鸦找到一个水很少的高瓶子。|crow 乌鸦 · thirsty 口渴的|
+PAGE|28|His beak cannot reach the water at the bottom.|瓶口太小了，它的嘴巴怎么也够不到瓶底的水。|beak 鸟嘴 · bottom 底部|
+PAGE|28|The clever crow drops small pebbles into the jar one by one.|聪明的乌鸦把小石子一颗一颗衔进瓶子里。|clever 聪明的 · pebble 小石子|
+PAGE|28|The water rises up, and the crow drinks happily!|水面慢慢升高了，乌鸦开心地喝到了清甜的水！|rise 升高 · happily 开心地|
+BOOK|ebook|1|Little Tadpoles Look for Mom|小蝌蚪找妈妈
+PAGE|29|Little black tadpoles swim in the pond looking for Mom.|黑色的小蝌蚪在池塘里游来游去寻找妈妈。|tadpole 蝌蚪 · pond 池塘|
+PAGE|29|They meet a duck and a fish, but neither is their mom.|他们问了鸭妈妈和鱼妈妈，都不是自己的妈妈。|fish 鱼 · meet 遇见|
+PAGE|29|Soon they grow four legs and lose their long tails.|慢慢地，小蝌蚪长出了四条腿，尾巴也变短了。|leg 腿 · grow 生长|
+PAGE|29|At last they find Mom Frog sitting on a green lotus leaf!|终于，他们在绿绿的荷叶上找到了青蛙妈妈！|frog 青蛙 · lotus 荷叶|
+BOOK|ebook|2|The Little Horse Crosses the River|小马过河
+PAGE|30|Little Horse carries wheat to the mill across a river.|小马驮着一袋麦子去河对岸的磨坊。|horse 马 · river 河流|
+PAGE|30|Uncle Cow says the water is shallow, but Squirrel says it is deep.|老牛说河水很浅，小松鼠却说河水深得很。|shallow 浅的 · deep 深的|
+PAGE|30|Mom Horse tells him: try it yourself and see!|马妈妈温柔地说：孩子，自己去试一试就知道了！|try 尝试 · yourself 你自己|
+PAGE|30|Little Horse steps in carefully and crosses the river safely.|小马小心翼翼下水，发现水不深也不浅，顺利过了河。|carefully 小心地 · cross 穿过|
+BOOK|ebook|1|Snow White|白雪公主
+PAGE|31|Kind Snow White lives with seven cheerful little dwarfs.|善良的白雪公主和七个快乐的小矮人住在一起。|kind 善良的 · dwarf 小矮人|
+PAGE|31|Every morning she sings with little birds by the window.|每天清晨，她都在窗边和小鸟一起欢快唱歌。|window 窗户 · sing 唱歌|
+PAGE|31|She cleans the cozy cottage and bakes warm apple pies.|她把温馨的小木屋收拾整齐，烤出香喷喷的苹果派。|cottage 小木屋 · bake 烘焙|
+PAGE|31|True kindness and friendship bring her a happy life.|真诚的善良和友谊，为她带来了幸福快乐的生活。|kindness 善良 · friendship 友谊|
+BOOK|ebook|2|Cinderella|灰姑娘
+PAGE|32|Cinderella works hard every day yet keeps a gentle heart.|灰姑娘每天辛苦干活，心里却始终保持着温柔。|gentle 温柔的 · heart 心灵|
+PAGE|32|With fairy magic, a pumpkin turns into a golden carriage.|在仙女的魔法下，大南瓜变成了一辆金色马车。|magic 魔法 · pumpkin 南瓜|
+PAGE|32|At midnight she runs home and leaves one glass slipper.|午夜十二点钟声响起，她匆忙跑回家掉了一只水晶鞋。|midnight 午夜 · slipper 舞鞋|
+PAGE|32|The glass slipper fits just right, and her dream comes true.|水晶鞋刚好合脚，善良的灰姑娘终于梦想成真。|fit 合身 · dream 梦想|
+BOOK|ebook|1|The Frog Prince|青蛙王子
+PAGE|33|A princess drops her golden ball into a deep well.|小公主不小心把心爱的金球掉进了深水井里。|princess 公主 · ball 球|
+PAGE|33|A little green frog jumps in and brings back the ball.|一只绿色的青蛙跳进井里，帮她捞起了金球。|well 水井 · bring 带来|
+PAGE|33|The princess keeps her promise and invites Frog to dinner.|小公主信守承诺，邀请小青蛙一起共进晚餐。|promise 承诺 · dinner 晚餐|
+PAGE|33|Keeping promises breaks the spell, and Frog becomes a prince!|遵守诺言解除了魔法，小青蛙变回了英俊的王子！|spell 魔法 · prince 王子|
+BOOK|ebook|2|Pinocchio|匹诺曹
+PAGE|34|Old Geppetto carves a wooden puppet named Pinocchio.|老木匠杰佩托雕刻了一个名叫匹诺曹的小木偶。|wooden 木制的 · puppet 木偶|
+PAGE|34|Whenever Pinocchio tells a lie, his nose grows longer!|只要匹诺曹一说谎，他的长鼻子就会越变越长！|lie 谎言 · nose 鼻子|
+PAGE|34|He learns to be honest, brave, and study hard at school.|他下定决心做一个诚实、勇敢、认真学习的好孩子。|honest 诚实的 · brave 勇敢的|
+PAGE|34|Because of his true heart, he becomes a real boy!|因为拥有一颗真诚的心，他终于变成了真正的男孩！|real 真正的 · boy 男孩|
+BOOK|ebook|1|The Snow Child|雪孩子
+PAGE|35|Little Bunny builds a smiling snow child in the yard.|小白兔在雪地里堆了一个笑眯眯的雪孩子。|snow 雪 · yard 院子|
+PAGE|35|They dance and skate together on the white winter snow.|他们在洁白的雪地上一起唱歌跳舞，开心极了。|skate 滑冰 · smile 微笑|
+PAGE|35|When a fire starts, Snow Child rushes in to save Bunny.|屋里不小心着火了，雪孩子勇敢冲进去救出小白兔。|fire 火 · save 拯救|
+PAGE|35|Snow Child melts into a white cloud and smiles from the sky.|雪孩子化成一朵美丽的白云，在蓝天上微笑看着伙伴。|melt 融化 · cloud 云朵|
+BOOK|ebook|1|Kong Rong Shares the Pears|孔融让梨
+PAGE|36|Four-year-old Kong Rong sees a basket of fresh pears.|四岁的小孔融看见桌上一篮新鲜的大梨子。|pear 梨 · basket 篮子|
+PAGE|36|He picks the smallest pear for himself with a big smile.|他笑眯眯地为自己挑了一个最小的梨子。|smallest 最小的 · pick 挑选|
+PAGE|36|Father asks why, and Kong Rong says: brothers are older.|爸爸问他为什么，孔融说：哥哥们年纪大，该吃大梨。|brother 哥哥 · older 年长的|
+PAGE|36|Everyone praises polite Kong Rong for his loving heart.|大家都夸奖懂礼貌、懂得谦让的小孔融。|polite 礼貌的 · praise 夸奖|
+BOOK|ebook|2|Sima Guang Breaks the Jar|司马光砸缸
+PAGE|37|Children play happily beside a huge water jar in the yard.|一群小朋友在院子里的大水缸旁边开心玩耍。|jar 大缸 · beside 在旁边|
+PAGE|37|One boy slips and falls into the deep water jar!|一个小男孩不小心滑倒，掉进了装满水的大缸里！|slip 滑倒 · fall 掉落|
+PAGE|37|Other kids run away crying, but Sima Guang stays calm.|别的小朋友吓哭了，只有司马光保持冷静想办法。|calm 冷静的 · cry 哭泣|
+PAGE|37|He lifts a stone, breaks the jar, and saves his friend!|他举起大石头砸破水缸，水流出来，小伙伴得救了！|stone 石头 · break 打破|
+BOOK|ebook|2|Waiting by the Stump|守株待兔
+PAGE|38|A farmer sees a fast rabbit bump into a tree stump.|一个农夫看见一只奔跑的野兔撞在了树桩上。|farmer 农夫 · stump 树桩|
+PAGE|38|He gets a free rabbit and stops working in his field.|他白捡了一只兔子，从此再也不肯下地干活了。|field 田地 · work 工作|
+PAGE|38|Day after day he sits by the stump waiting for luck.|他天天坐在树桩旁发呆，盼着再撞来一只兔子。|wait 等待 · luck 运气|
+PAGE|38|Weeds cover his crops; success comes from hard work!|庄稼全荒废了；好收获要靠自己勤劳努力！|crop 庄稼 · success 成功|
+BOOK|ebook|2|The Fox and the Tiger|狐假虎威
+PAGE|39|A hungry tiger catches a clever fox in the forest.|一只饥饿的大老虎在森林里抓住了一只小狐狸。|tiger 老虎 · fox 狐狸|
+PAGE|39|The fox says: I am the forest king, walk behind me!|狐狸眼珠一转说：我是森林大王，不信你跟在我后面看！|king 大王 · behind 在后面|
+PAGE|39|All animals run away when they see the big tiger behind.|小动物们看见后面的大老虎，全都吓得四散逃跑。|animal 动物 · run away 逃跑|
+PAGE|39|The tiger is fooled! Never boast with someone else's power.|大老虎上当啦！不要借别人的威风去吓唬人哦。|fool 欺骗 · power 力量|
+BOOK|ebook|2|Mending the Sheepfold|亡羊补牢
+PAGE|40|A shepherd finds a hole in his sheep fence one morning.|一天早上，放羊人发现羊圈篱笆破了一个洞。|sheep 绵羊 · fence 篱笆|
+PAGE|40|He ignores his neighbor's advice and loses another sheep.|他没听邻居的劝告及时修补，结果又丢了一只羊。|advice 建议 · lose 丢失|
+PAGE|40|He quickly fixes the wooden fence with strong boards.|他赶紧找来结实的木板，把羊圈的洞修得牢牢的。|fix 修补 · board 木板|
+PAGE|40|No more sheep are lost! It is never too late to fix mistakes.|从此再也没丢过羊！发现错误马上改正就不算晚。|mistake 错误 · late 晚的|
+BOOK|ebook|2|Pulling Up the Sprouts|拔苗助长
+PAGE|41|A farmer wishes his green rice sprouts would grow faster.|一个农夫天天盼着田里的禾苗快点长高。|sprout 禾苗 · wish 希望|
+PAGE|41|He pulls every tiny sprout upward one by one all day.|他累得满头大汗，把每棵禾苗都往上拔高了一截。|pull 拔 · upward 向上|
+PAGE|41|The next morning, all the pulled sprouts dry up and wilt.|第二天早上，被拔松了根的禾苗全都枯萎了。|dry 干枯 · root 根|
+PAGE|41|Growing takes time and patience, just like learning every day!|万事成长都需要耐心和规律，每天进步一点点最棒！|patience 耐心 · learn 学习|
+BOOK|bedtime|1|Dinosaur Park Adventure|恐龙公园探秘
+PAGE|42|In a dream park, gentle long-neck dinosaurs eat green leaves.|在奇妙的梦境公园里，温顺的长颈龙吃着嫩绿树叶。|dinosaur 恐龙 · leaf 树叶|
+PAGE|42|Baby Triceratops plays hide and seek behind big ferns.|小三角龙在大蕨草后面开心地玩着捉迷藏。|hide 躲藏 · seek 寻找|
+PAGE|42|When sunset turns the sky orange, all dinosaurs yawn softly.|夕阳把天空染成橘黄色，恐龙宝宝们轻轻打起哈欠。|sunset 夕阳 · yawn 打哈欠|
+PAGE|42|Good night, big dinosaurs! Sleep peacefully under the stars.|晚安，可爱的恐龙们！在星空下甜甜进入梦乡吧。|peacefully 安详地 · star 星星|
+BOOK|bedtime|1|Secrets of Four Seasons|四季的秘密
+PAGE|43|In spring, pink blossoms open and warm breezes blow.|春天到了，粉红的花朵绽放，微风暖暖地吹。|blossom 花朵 · breeze 微风|
+PAGE|43|In summer, cicadas sing and sweet watermelons taste cool.|夏天来了，知了在树上唱歌，冰凉西瓜真甘甜。|summer 夏天 · watermelon 西瓜|
+PAGE|43|In autumn, golden leaves float down like dancing butterflies.|秋天到了，金黄的落叶像跳舞的蝴蝶轻轻飘落。|autumn 秋天 · golden 金色的|
+PAGE|43|In winter, snowflakes blanket the earth for a quiet rest.|冬天来了，雪花盖住大地，万物安静休息迎接明天。|winter 冬天 · quiet 安静的|
+BOOK|bedtime|1|Busy Vehicles Go to Sleep|交通工具晚安啦
+PAGE|44|All day long, the red fire truck and yellow bus work hard.|一整天，红消防车和黄巴士都在努力为大家服务。|truck 卡车 · bus 巴士|
+PAGE|44|The big excavator digs soft sand, and the train whistles.|大力士挖掘机挖着沙土，长长的小火车呜呜奔跑。|train 火车 · whistle 鸣笛|
+PAGE|44|Now the moon is up, and every car parks in its cozy garage.|月亮升起来了，每辆车都开回温暖的车库休息。|garage 车库 · moon 月亮|
+PAGE|44|Turn off the headlights and rest well for tomorrow's trip.|关上亮晶晶的车灯，好好睡一觉准备明天的旅程。|light 灯光 · tomorrow 明天|
+BOOK|bedtime|1|Magic Polite Words|礼貌魔法词
+PAGE|45|Please and thank you are two shiny magic words.|“请”和“谢谢”是两句闪闪发光的礼貌魔法词。|please 请 · thank you 谢谢|
+PAGE|45|When we bump a friend, we gently say: I am sorry.|不小心碰到小伙伴时，我们温柔地说一句：对不起。|sorry 对不起 · friend 朋友|
+PAGE|45|Before bed, we tell Mom and Dad: good night, I love you!|睡觉前，我们对爸爸妈妈说：晚安，我爱你们！|good night 晚安 · love 爱|
+PAGE|45|Kind words warm every heart like a soft cozy blanket.|温暖礼貌的话语，就像柔软的小被子暖透心房。|warm 温暖的 · blanket 毯子|
+BOOK|bedtime|1|Little Tiger Eats Veggies|不挑食的小老虎
+PAGE|46|Little Tiger used to only want sweet snacks every day.|小老虎以前每天只爱吃甜零食，不爱吃青菜。|tiger 老虎 · snack 零食|
+PAGE|46|Mom makes colorful carrots, broccoli, and warm pumpkin soup.|虎妈妈做了五颜六色的胡萝卜、西兰花和暖暖南瓜汤。|carrot 胡萝卜 · soup 汤|
+PAGE|46|One bite, two bites! Crunchy veggies give him super strength.|一口又一口！脆脆的蔬菜给了他满满的超人能量。|bite 咬一口 · strength 力量|
+PAGE|46|With a full happy tummy, Little Tiger sleeps soundly tonight.|吃饱喝足营养满满，小老虎今晚睡得格外香甜。|full 饱的 · soundly 香甜地|
+BOOK|bedtime|1|Brave Sleep in My Own Bed|勇敢独自睡觉
+PAGE|47|Little Bear has his own cozy bed with a star pillow.|小熊有了属于自己的温馨小床和星星小枕头。|bed 小床 · pillow 枕头|
+PAGE|47|He hugs his soft bunny plush and listens to a lullaby.|他抱着软绵绵的小兔玩偶，听着轻柔的摇篮曲。|plush 玩偶 · lullaby 摇篮曲|
+PAGE|47|Moonlight peeks through the curtain like a gentle night light.|月光透过窗帘洒进来，像一盏温柔守护的小夜灯。|moonlight 月光 · curtain 窗帘|
+PAGE|47|I am a brave big kid! Sweet dreams until the morning sun.|我是勇敢的大宝宝！甜甜睡到明天太阳公公叫醒我。|brave 勇敢的 · dream 梦|
+BOOK|bedtime|1|Hedgehog's Warm Winter|小刺猬的温暖冬天
+PAGE|48|Little Hedgehog gathers dry golden leaves for his cozy nest.|小刺猬收集了许多干爽的金黄树叶铺成暖暖的小窝。|hedgehog 刺猬 · nest 窝|
+PAGE|48|He shares sweet red apples with Squirrel before snow falls.|下雪前，他和好朋友小松鼠一起分享了香甜的红苹果。|apple 苹果 · share 分享|
+PAGE|48|Outside the snow falls quietly; inside the nest is super warm.|窗外雪花静静飘落，屋里的小窝又暖和又安静。|outside 外面 · inside 里面|
+PAGE|48|Curl up into a tiny ball and have a sweet winter dream.|蜷成圆滚滚的小毛球，做一个香甜温暖的冬日美梦。|tiny 小小的 · curl 蜷缩|
+BOOK|bedtime|1|Dream on the Rainbow Bridge|彩虹桥上的梦
+PAGE|49|After evening rain, a soft glowing rainbow arches in the sky.|傍晚小雨停了，夜空中弯起一座发光的梦幻彩虹桥。|rainbow 彩虹 · bridge 桥|
+PAGE|49|Little Bunny walks across red, orange, yellow, and blue clouds.|小兔子光着脚丫走过红橙黄蓝色的软绵绵云朵。|walk 走 · blue 蓝色的|
+PAGE|49|Star fairies sprinkle gentle stardust to tuck everyone in.|星星小仙女撒下温柔的星光，帮每个宝宝盖好被子。|fairy 仙女 · star 星星|
+PAGE|49|Close your eyes, dear baby, and float into a sweet dream!|闭上亮晶晶的小眼睛吧，宝贝，飘进甜甜的梦乡！|close 闭上 · sweet 甜蜜的|

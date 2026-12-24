@@ -13,10 +13,10 @@ typedef struct {
 } HubItem;
 
 static const HubItem g_learn_items[8] = {
-    {SCREEN_STUDY_HANZI,     "趣味识字",   "120汉字米字格", "ic_hanzi.png",     rgb565(255, 138, 86)},
+    {SCREEN_STUDY_HANZI,     "趣味识字",   "500汉字米字格", "ic_hanzi.png",     rgb565(255, 138, 86)},
     {SCREEN_STUDY_MATH,      "趣味数学",   "点数与凑十法",  "ic_math.png",      rgb565(64, 178, 252)},
-    {SCREEN_STUDY_POEM,      "古诗接龙",   "36首跟背闯关",  "ic_poem.png",      rgb565(166, 114, 252)},
-    {SCREEN_STORYBOOK,       "绘本故事",   "睡前听绘本",    "ic_learn.png",     rgb565(255, 176, 62)},
+    {SCREEN_STUDY_POEM,      "古诗接龙",   "120首跟背闯关", "ic_poem.png",      rgb565(166, 114, 252)},
+    {SCREEN_STORYBOOK,       "绘本故事",   "50册双语绘本",  "ic_learn.png",     rgb565(255, 176, 62)},
     {SCREEN_ENGLISH_STUDY,   "英语学堂",   "分级学单词",    "ic_english.png",   rgb565(56, 186, 248)},
     {SCREEN_FLASHCARD,       "英语闪卡",   "看图听发音",    "ic_memory.png",    rgb565(255, 108, 152)},
     {SCREEN_CLASSICAL_STUDY, "文言文学堂", "诵读与赏析",    "ic_classical.png", rgb565(52, 206, 152)},
