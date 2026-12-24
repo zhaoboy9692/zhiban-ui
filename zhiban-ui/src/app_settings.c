@@ -1,7 +1,6 @@
 #include "apps.h"
 #include "assets.h"
 #include "kid_theme.h"
-#include "lcd_wash.h"
 #include "qr_mini.h"
 #include "screensaver.h"
 
@@ -296,36 +295,31 @@ static void render_sub_display(AppState *st) {
     gfx_fill_round_rect(x2 + 104, y1 + 66, ((col_w - 208) * g_vol) / 40, 10, 5, kt->accent);
 
     /* 时间制式 + 屏幕旋转 + 桌面悬浮宠物开关 */
-    int y2 = 328, cw3 = (w - 40 - 24) / 3;
-    Rect c_time = {20, y2, cw3, 88};
-    Rect c_rot  = {20 + cw3 + 12, y2, cw3, 88};
-    Rect c_fp   = {20 + (cw3 + 12) * 2, y2, cw3, 88};
+    int y2 = 338, cw3 = (w - 40 - 24) / 3;
+    Rect c_time = {20, y2, cw3, 120};
+    Rect c_rot  = {20 + cw3 + 12, y2, cw3, 120};
+    Rect c_fp   = {20 + (cw3 + 12) * 2, y2, cw3, 120};
 
-    gfx_fill_round_rect(c_time.x, c_time.y, c_time.w, c_time.h, 18, rgb565(255, 255, 255));
-    gfx_stroke_round_rect(c_time.x, c_time.y, c_time.w, c_time.h, 18, 1, kt->card_border);
-    gfx_draw_text_centered((Rect){c_time.x, c_time.y + 8, c_time.w, 26}, "时间显示制式", 17, kt->title_ink);
-    Rect bt = {c_time.x + 28, c_time.y + 38, c_time.w - 56, 40};
-    gfx_fill_round_rect(bt.x, bt.y, bt.w, bt.h, 15, kt->accent);
-    gfx_draw_text_centered(bt, st->time_12h ? "12 小时制" : "24 小时制", 16, rgb565(255, 255, 255));
+    gfx_fill_round_rect(c_time.x, c_time.y, c_time.w, c_time.h, 22, rgb565(255, 255, 255));
+    gfx_stroke_round_rect(c_time.x, c_time.y, c_time.w, c_time.h, 22, 1, kt->card_border);
+    gfx_draw_text_centered((Rect){c_time.x, c_time.y + 14, c_time.w, 30}, "时间显示制式", 18, kt->title_ink);
+    Rect bt = {c_time.x + 32, c_time.y + 56, c_time.w - 64, 48};
+    gfx_fill_round_rect(bt.x, bt.y, bt.w, bt.h, 18, kt->accent);
+    gfx_draw_text_centered(bt, st->time_12h ? "12 小时制" : "24 小时制", 17, rgb565(255, 255, 255));
 
-    gfx_fill_round_rect(c_rot.x, c_rot.y, c_rot.w, c_rot.h, 18, rgb565(255, 255, 255));
-    gfx_stroke_round_rect(c_rot.x, c_rot.y, c_rot.w, c_rot.h, 18, 1, kt->card_border);
-    gfx_draw_text_centered((Rect){c_rot.x, c_rot.y + 8, c_rot.w, 26}, "屏幕显示方向", 17, kt->title_ink);
-    Rect br = {c_rot.x + 28, c_rot.y + 38, c_rot.w - 56, 40};
-    gfx_fill_round_rect(br.x, br.y, br.w, br.h, 15, kt->key_fn_bg);
-    gfx_draw_text_centered(br, (st->rot == 3) ? "倒横屏 翻转" : "正横屏 翻转", 15, kt->title_ink);
+    gfx_fill_round_rect(c_rot.x, c_rot.y, c_rot.w, c_rot.h, 22, rgb565(255, 255, 255));
+    gfx_stroke_round_rect(c_rot.x, c_rot.y, c_rot.w, c_rot.h, 22, 1, kt->card_border);
+    gfx_draw_text_centered((Rect){c_rot.x, c_rot.y + 14, c_rot.w, 30}, "屏幕显示方向", 18, kt->title_ink);
+    Rect br = {c_rot.x + 32, c_rot.y + 56, c_rot.w - 64, 48};
+    gfx_fill_round_rect(br.x, br.y, br.w, br.h, 18, kt->key_fn_bg);
+    gfx_draw_text_centered(br, (st->rot == 3) ? "倒横屏 翻转" : "正横屏 翻转", 16, kt->title_ink);
 
-    gfx_fill_round_rect(c_fp.x, c_fp.y, c_fp.w, c_fp.h, 18, rgb565(255, 255, 255));
-    gfx_stroke_round_rect(c_fp.x, c_fp.y, c_fp.w, c_fp.h, 18, 1, kt->card_border);
-    gfx_draw_text_centered((Rect){c_fp.x, c_fp.y + 8, c_fp.w, 26}, "桌面悬浮宠物", 17, kt->title_ink);
-    Rect bfp = {c_fp.x + 28, c_fp.y + 38, c_fp.w - 56, 40};
-    gfx_fill_round_rect(bfp.x, bfp.y, bfp.w, bfp.h, 15, st->float_pet_on ? kt->confirm : rgb565(190, 198, 206));
-    gfx_draw_text_centered(bfp, st->float_pet_on ? "已开启" : "已关闭", 16, rgb565(255, 255, 255));
-
-    /* 底部醒目入口：LCD 去残影洗屏护屏 */
-    Rect b_wash = {20, 424, w - 40, 46};
-    gfx_fill_round_rect(b_wash.x, b_wash.y, b_wash.w, b_wash.h, 18, rgb565(14, 158, 126));
-    gfx_draw_text_centered(b_wash, "LCD 洗屏护屏 · 去除液晶残影与竖纹（默认 20 分钟）", 18, rgb565(255, 255, 255));
+    gfx_fill_round_rect(c_fp.x, c_fp.y, c_fp.w, c_fp.h, 22, rgb565(255, 255, 255));
+    gfx_stroke_round_rect(c_fp.x, c_fp.y, c_fp.w, c_fp.h, 22, 1, kt->card_border);
+    gfx_draw_text_centered((Rect){c_fp.x, c_fp.y + 14, c_fp.w, 30}, "桌面悬浮宠物", 18, kt->title_ink);
+    Rect bfp = {c_fp.x + 32, c_fp.y + 56, c_fp.w - 64, 48};
+    gfx_fill_round_rect(bfp.x, bfp.y, bfp.w, bfp.h, 18, st->float_pet_on ? kt->confirm : rgb565(190, 198, 206));
+    gfx_draw_text_centered(bfp, st->float_pet_on ? "已开启" : "已关闭", 17, rgb565(255, 255, 255));
 }
 
 static void render_sub_saver(AppState *st) {
@@ -627,7 +621,7 @@ void settings_handle_event(AppState *st, const TouchEvent *ev) {
             st->need_redraw = 1;
             return;
         }
-        int y1 = 212, y2 = 328, cw3 = (w - 40 - 24) / 3;
+        int y1 = 212, y2 = 338, cw3 = (w - 40 - 24) / 3;
         if (rect_contains((Rect){34, y1 + 46, 76, 48}, ev->x, ev->y)) {
             app_set_brightness(st, st->brightness - 100);
         } else if (rect_contains((Rect){20 + col_w - 90, y1 + 46, 76, 48}, ev->x, ev->y)) {
@@ -636,19 +630,17 @@ void settings_handle_event(AppState *st, const TouchEvent *ev) {
             set_vol(g_vol - 4);
         } else if (rect_contains((Rect){x2 + col_w - 90, y1 + 46, 76, 48}, ev->x, ev->y)) {
             set_vol(g_vol + 4);
-        } else if (rect_contains((Rect){20 + 28, y2 + 38, cw3 - 56, 40}, ev->x, ev->y)) {
+        } else if (rect_contains((Rect){20 + 32, y2 + 56, cw3 - 64, 48}, ev->x, ev->y)) {
             st->time_12h = st->time_12h ? 0 : 1;
             app_save_config(st);
-        } else if (rect_contains((Rect){20 + cw3 + 12 + 28, y2 + 38, cw3 - 56, 40}, ev->x, ev->y)) {
+        } else if (rect_contains((Rect){20 + cw3 + 12 + 32, y2 + 56, cw3 - 64, 48}, ev->x, ev->y)) {
             st->rot = (st->rot == 1) ? 3 : 1;
             fb_set_rotation(st->rot);
             touch_set_rotation(st->rot);
             app_save_config(st);
-        } else if (rect_contains((Rect){20 + (cw3 + 12) * 2 + 28, y2 + 38, cw3 - 56, 40}, ev->x, ev->y)) {
+        } else if (rect_contains((Rect){20 + (cw3 + 12) * 2 + 32, y2 + 56, cw3 - 64, 48}, ev->x, ev->y)) {
             st->float_pet_on = st->float_pet_on ? 0 : 1;
             app_save_config(st);
-        } else if (rect_contains((Rect){20, 424, w - 40, 46}, ev->x, ev->y)) {
-            lcd_wash_start(st, 20);
         }
         st->need_redraw = 1;
         return;

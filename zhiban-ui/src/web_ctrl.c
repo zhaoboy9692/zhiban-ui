@@ -1,5 +1,4 @@
 #include "apps.h"
-#include "lcd_wash.h"
 #include "voice_hud.h"
 
 #include <arpa/inet.h>
@@ -269,19 +268,6 @@ static int handle_action(int cfd, const char *body, AppState *st) {
     char act[32] = "";
     if (!json_get_str(body, "action", act, sizeof(act))) {
         send_json(cfd, 400, "{\"ok\":false,\"error\":\"missing action\"}");
-        return 0;
-    }
-    if (strcmp(act, "lcd_wash") == 0) {
-        int stop = 0, mins = 20;
-        json_get_int(body, "stop", &stop);
-        json_get_int(body, "minutes", &mins);
-        if (stop) {
-            lcd_wash_stop(st, 0);
-            send_json(cfd, 200, "{\"ok\":true,\"lcd_wash\":false}");
-        } else {
-            lcd_wash_start(st, mins > 0 ? mins : 20);
-            send_json(cfd, 200, "{\"ok\":true,\"lcd_wash\":true}");
-        }
         return 0;
     }
     if (strcmp(act, "sleep") == 0) {
