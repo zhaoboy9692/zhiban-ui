@@ -33,9 +33,14 @@ static const CityPreset g_cities[CITY_COUNT] = {
     {"乌鲁木齐", 43.8256, 87.6168}
 };
 
-#define WEATHER_CONF "/mnt/udisk/weather.conf"
+#define WEATHER_CONF      "/mnt/udisk/weather.conf"
+#define WEATHER_AUTO_CONF "/mnt/udisk/weather_auto.conf"
 #define HOUR_SHOW 24
 #define DAY_SHOW 4
+
+static char g_auto_city[48] = "";
+static double g_auto_lat = 0.0;
+static double g_auto_lon = 0.0;
 
 static pthread_mutex_t g_wlock = PTHREAD_MUTEX_INITIALIZER;
 static int g_city_idx = 0;
@@ -187,7 +192,32 @@ static int parse_array_strs(const char *arr_start, char *out, int out_stride, in
     return got;
 }
 
+static void weather_load_auto_cache(void) {
+    FILE *f = fopen(WEATHER_AUTO_CONF, "r");
+    if (!f) return;
+    char c[48] = "";
+    double la = 0.0, lo = 0.0;
+    if (fscanf(f, "%47s %lf %lf", c, &la, &lo) == 3 && c[0] && (la != 0.0 || lo != 0.0)) {
+        snprintf(g_auto_city, sizeof(g_auto_city), "%s", c);
+        g_auto_lat = la;
+        g_auto_lon = lo;
+    }
+    fclose(f);
+}
+
+static void weather_save_auto_cache(const char *c, double la, double lo) {
+    if (!c || !c[0] || (la == 0.0 && lo == 0.0)) return;
+    snprintf(g_auto_city, sizeof(g_auto_city), "%s", c);
+    g_auto_lat = la;
+    g_auto_lon = lo;
+    FILE *f = fopen(WEATHER_AUTO_CONF, "w");
+    if (!f) return;
+    fprintf(f, "%s %.4f %.4f\n", c, la, lo);
+    fclose(f);
+}
+
 static void weather_load_city(void) {
+    weather_load_auto_cache();
     FILE *f = fopen(WEATHER_CONF, "r");
     if (!f) return;
     int idx = 0;
@@ -298,7 +328,20 @@ static void *weather_fetch_thread(void *arg) {
                 }
             }
         }
-        /* 若未拿到或未命中查表，再兜底尝试 ip-api.com */
+        /* 第二国内源：whois.pconline.com.cn */
+        if (lat == 0.0 && lon == 0.0) {
+            int st_pc = http_get("http://whois.pconline.com.cn/ipJson.jsp?json=true", buf, 24576);
+            if (st_pc == 200) {
+                char ctmp[48] = "";
+                if (json_find_str(buf, "city", ctmp, sizeof(ctmp)) == 0 && ctmp[0]) {
+                    lookup_cn_city(ctmp, city, sizeof(city), &lat, &lon);
+                }
+                if (lat == 0.0 && lon == 0.0 && json_find_str(buf, "pro", ctmp, sizeof(ctmp)) == 0 && ctmp[0]) {
+                    lookup_cn_city(ctmp, city, sizeof(city), &lat, &lon);
+                }
+            }
+        }
+        /* 第三源：ip-api.com */
         if (lat == 0.0 && lon == 0.0) {
             int st0 = http_get("http://ip-api.com/json/?lang=zh-CN", buf, 24576);
             if (st0 == 200) {
@@ -312,9 +355,19 @@ static void *weather_fetch_thread(void *arg) {
                 json_find_num(buf, "lon", &lon);
             }
         }
-        if (lat == 0.0 && lon == 0.0) {
-            lat = 34.2658; lon = 108.9541;
-            snprintf(city, sizeof(city), "西安");
+        if (lat != 0.0 || lon != 0.0) {
+            weather_save_auto_cache(city, lat, lon);
+        } else if (g_auto_lat != 0.0 || g_auto_lon != 0.0) {
+            /* 网络波动时复用上次成功定位的真实城市，绝不乱跳到西安 */
+            lat = g_auto_lat;
+            lon = g_auto_lon;
+            snprintf(city, sizeof(city), "%s", g_auto_city);
+        } else {
+            /* 首次开机尚未联网，不硬编码假城市，等待下次自动重试 */
+            free(buf);
+            free(aqi_buf);
+            g_fetching = 0;
+            return NULL;
         }
     }
 

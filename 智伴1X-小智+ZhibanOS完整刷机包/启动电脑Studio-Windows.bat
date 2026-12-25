@@ -1,7 +1,7 @@
 @echo off
 chcp 65001 >nul
 cd /d "%~dp0zhiban-studio"
-set /p ROBOT_IP=请输入机器人的局域网 IP（可在机器人「外观设置-系统与电源」查看，例如 192.168.1.50）: 
+set /p ROBOT_IP=请输入机器人的局域网 IP（可在机器人「系统设置-手机直连」查看，例如 192.168.1.50）: 
 if "%ROBOT_IP%"=="" (
     echo 未输入 IP，已取消。
     pause

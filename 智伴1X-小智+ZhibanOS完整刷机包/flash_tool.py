@@ -400,30 +400,60 @@ def write_wifi_conf(serial, ssid, psk):
     return True, "OK"
 
 
-def push_tts_cache(serial, tag=""):
-    tts_dir = os.path.join(DEFAULTS_DIR, "udisk", "tts_cache")
-    if not os.path.isdir(tts_dir):
+def push_dir_chunked_tar(serial, local_dir, remote_dir, label, tag="", max_chunk_bytes=10 * 1024 * 1024):
+    """按体积分包（每包<=10MB）打包为 tar 推送并即刻解包删除，避免 Windows 中文路径乱码与 /tmp 内存溢出"""
+    if not os.path.isdir(local_dir):
         return 0
-    files = sorted(f for f in os.listdir(tts_dir) if f != ".DS_Store" and os.path.isfile(os.path.join(tts_dir, f)))
+    files = sorted(f for f in os.listdir(local_dir) if f != ".DS_Store" and os.path.isfile(os.path.join(local_dir, f)))
     if not files:
         return 0
-    adb_shell("mkdir -p /mnt/udisk/tts_cache", serial=serial)
-    fd, tar_path = tempfile.mkstemp(suffix=".tar")
-    os.close(fd)
-    try:
-        with tarfile.open(tar_path, "w") as tf:
-            for fname in files:
-                tf.add(os.path.join(tts_dir, fname), arcname=fname)
-        ok, err = adb_push_retry(tar_path, "/tmp/zhiban_tts_cache.tar", serial, timeout=120)
-        if not ok:
-            log(f"{tag} [!] 推送离线绘本音频缓存失败: {err}")
-            return 0
-        adb_shell("tar -xf /tmp/zhiban_tts_cache.tar -C /mnt/udisk/tts_cache && rm -f /tmp/zhiban_tts_cache.tar", serial=serial, timeout=60)
-        log(f"{tag} 离线绘本音频缓存已写入（共 {len(files)} 个 MP3）")
-        return len(files)
-    finally:
-        if os.path.exists(tar_path):
-            os.unlink(tar_path)
+    adb_shell(f"mkdir -p '{remote_dir}'", serial=serial)
+
+    chunks = []
+    cur_chunk = []
+    cur_bytes = 0
+    for fname in files:
+        fp = os.path.join(local_dir, fname)
+        sz = os.path.getsize(fp)
+        if cur_chunk and cur_bytes + sz > max_chunk_bytes:
+            chunks.append(cur_chunk)
+            cur_chunk = []
+            cur_bytes = 0
+        cur_chunk.append(fname)
+        cur_bytes += sz
+    if cur_chunk:
+        chunks.append(cur_chunk)
+
+    total_pushed = 0
+    for idx, batch in enumerate(chunks, 1):
+        fd, tar_path = tempfile.mkstemp(suffix=f"_p{idx}.tar")
+        os.close(fd)
+        remote_tar = f"/tmp/zhiban_pkg_p{idx}.tar"
+        try:
+            with tarfile.open(tar_path, "w", format=tarfile.GNU_FORMAT) as tf:
+                for fname in batch:
+                    tf.add(os.path.join(local_dir, fname), arcname=fname)
+            ok, err = adb_push_retry(tar_path, remote_tar, serial, timeout=180)
+            if not ok:
+                log(f"{tag} [!] 推送 {label} 第 {idx}/{len(chunks)} 包失败: {err}")
+                adb_shell(f"rm -f {remote_tar}", serial=serial)
+                continue
+            adb_shell(
+                f"tar -xf {remote_tar} -C '{remote_dir}' && rm -f {remote_tar} && sync",
+                serial=serial,
+                timeout=120,
+            )
+            total_pushed += len(batch)
+            log(f"{tag} {label} 第 {idx}/{len(chunks)} 包已写入（{len(batch)} 个文件）")
+        finally:
+            if os.path.exists(tar_path):
+                os.unlink(tar_path)
+    return total_pushed
+
+
+def push_tts_cache(serial, tag=""):
+    tts_dir = os.path.join(DEFAULTS_DIR, "udisk", "tts_cache")
+    return push_dir_chunked_tar(serial, tts_dir, "/mnt/udisk/tts_cache", "离线绘本音频缓存", tag=tag)
 
 
 def push_defaults(serial, tag):
@@ -442,8 +472,9 @@ def push_defaults(serial, tag):
     pushed = 0
     if os.path.isdir(udisk_dir):
         for root, dirs, files in os.walk(udisk_dir):
-            if "tts_cache" in dirs:
-                dirs.remove("tts_cache")
+            for skip_d in ("tts_cache", "music"):
+                if skip_d in dirs:
+                    dirs.remove(skip_d)
             for fname in sorted(files):
                 if fname == ".DS_Store":
                     continue
@@ -455,8 +486,15 @@ def push_defaults(serial, tag):
                     adb_shell(f"mkdir -p '{rdir}'", serial=serial)
                 if adb_push_retry(lp, rpath, serial, timeout=60)[0]:
                     pushed += 1
+    pushed += push_dir_chunked_tar(
+        serial,
+        os.path.join(udisk_dir, "music"),
+        "/mnt/udisk/music",
+        "100首儿歌音频",
+        tag=tag,
+    )
     pushed += push_tts_cache(serial, tag)
-    log(f"{tag} 4/5 默认内容与 K12 题库已写入（共 {pushed} 个文件）")
+    log(f"{tag} 4/5 默认内容、儿歌与 K12 题库已写入（共 {pushed} 个文件）")
 
 
 def flash_one(serial, wifi_ssid=None, wifi_psk="", keep_identity=False, no_reboot=False):

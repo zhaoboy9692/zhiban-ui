@@ -191,6 +191,37 @@ static void reload_config_key(const char *key, AppState *st) {
     if (st) st->need_redraw = 1;
 }
 
+static int ensure_tf_mounted(void) {
+#ifndef ZB_PREVIEW
+    FILE *mf = fopen("/proc/mounts", "r");
+    int mounted = 0;
+    if (mf) {
+        char line[256];
+        while (fgets(line, sizeof(line), mf)) {
+            if (strstr(line, " /mnt/card ")) { mounted = 1; break; }
+        }
+        fclose(mf);
+    }
+    if (!mounted && (access("/dev/mmcblk0p1", F_OK) == 0 || access("/dev/mmcblk0", F_OK) == 0 || access("/dev/mmcblk1p1", F_OK) == 0)) {
+        system("mkdir -p /mnt/card 2>/dev/null; "
+               "for dev in /dev/mmcblk0p1 /dev/mmcblk0 /dev/mmcblk1p1; do "
+               "  [ -b \"$dev\" ] && (mount -t vfat -o iocharset=utf8 \"$dev\" /mnt/card 2>/dev/null || mount \"$dev\" /mnt/card 2>/dev/null) && break; "
+               "done");
+        mf = fopen("/proc/mounts", "r");
+        if (mf) {
+            char line[256];
+            while (fgets(line, sizeof(line), mf)) {
+                if (strstr(line, " /mnt/card ")) { mounted = 1; break; }
+            }
+            fclose(mf);
+        }
+    }
+    return mounted;
+#else
+    return 0;
+#endif
+}
+
 static void handle_status(int cfd, AppState *st) {
     char fm_name[64] = "", fm_stat[128] = "";
     char fm_name_e[128], fm_stat_e[256];
@@ -204,6 +235,12 @@ static void handle_status(int cfd, AppState *st) {
     if (statvfs("/mnt/udisk", &sv) == 0) {
         free_mb = (unsigned long)((sv.f_bavail * (unsigned long long)sv.f_frsize) / (1024ULL * 1024ULL));
         total_mb = (unsigned long)((sv.f_blocks * (unsigned long long)sv.f_frsize) / (1024ULL * 1024ULL));
+    }
+    int tf_mounted = ensure_tf_mounted();
+    unsigned long tf_free_mb = 0, tf_total_mb = 0;
+    if (tf_mounted && statvfs("/mnt/card", &sv) == 0) {
+        tf_free_mb = (unsigned long)((sv.f_bavail * (unsigned long long)sv.f_frsize) / (1024ULL * 1024ULL));
+        tf_total_mb = (unsigned long)((sv.f_blocks * (unsigned long long)sv.f_frsize) / (1024ULL * 1024ULL));
     }
 
     int th = 0, tm = 0, tp = 0, te = 0, ah = 0, am = 0, ap = 0, ae = 0;
@@ -225,7 +262,8 @@ static void handle_status(int cfd, AppState *st) {
         "\"study_total\":{\"hanzi\":%d,\"math\":%d,\"poem\":%d,\"english\":%d},"
         "\"elder_mode\":%d,\"autostart\":%d,\"sleep_min\":%d,\"is_sleeping\":%d,"
         "\"fm_playing\":%d,\"fm_name\":\"%s\",\"fm_status\":\"%s\","
-        "\"unread_notifs\":%d,\"udisk_free_mb\":%lu,\"udisk_total_mb\":%lu}",
+        "\"unread_notifs\":%d,\"udisk_free_mb\":%lu,\"udisk_total_mb\":%lu,"
+        "\"tf_mounted\":%d,\"tf_free_mb\":%lu,\"tf_total_mb\":%lu}",
         st->ip_addr, st->battery_pct, st->battery_charging,
         st->brightness, settings_get_vol(), st->wallpaper_theme, st->rot,
         st->kid_theme, st->float_pet_on,
@@ -233,7 +271,8 @@ static void handle_status(int cfd, AppState *st) {
         pet_e, pet_get_level(), title_e, pet_get_stars(),
         th, tm, tp, te, ah, am, ap, ae,
         st->elder_mode, settings_get_autostart(), st->sleep_timeout_min, st->is_sleeping,
-        fm_play, fm_name_e, fm_stat_e, notify_unread_count(), free_mb, total_mb);
+        fm_play, fm_name_e, fm_stat_e, notify_unread_count(), free_mb, total_mb,
+        tf_mounted, tf_free_mb, tf_total_mb);
     send_json(cfd, 200, out);
 }
 
@@ -444,15 +483,22 @@ static void sanitize_fname(const char *in, char *out, size_t cap) {
 
 static void handle_upload(int cfd, const char *qs, const char *initial, size_t init_len,
                           size_t content_len, AppState *st) {
-    char kind[24] = "ebook", raw_name[128] = "upload.bin", fname[128] = "";
+    char kind[24] = "ebook", raw_name[128] = "upload.bin", fname[128] = "", target[16] = "udisk";
     query_param(qs, "kind", kind, sizeof(kind));
     query_param(qs, "name", raw_name, sizeof(raw_name));
+    query_param(qs, "target", target, sizeof(target));
     sanitize_fname(raw_name, fname, sizeof(fname));
 
-    const char *dir = "/mnt/udisk/books";
-    if (strcmp(kind, "photo") == 0) dir = "/mnt/udisk/photos";
-    else if (strcmp(kind, "music") == 0) dir = "/mnt/udisk/music";
-    else if (strcmp(kind, "video") == 0) dir = "/mnt/udisk/videos";
+    int use_tf = (strcmp(target, "tf") == 0);
+    if (use_tf && !ensure_tf_mounted()) {
+        send_json(cfd, 400, "{\"ok\":false,\"error\":\"TF卡未挂载，请先插入TF卡\"}");
+        return;
+    }
+
+    const char *dir = use_tf ? "/mnt/card/Books" : "/mnt/udisk/books";
+    if (strcmp(kind, "photo") == 0) dir = use_tf ? "/mnt/card/Photos" : "/mnt/udisk/photos";
+    else if (strcmp(kind, "music") == 0) dir = use_tf ? "/mnt/card/Music" : "/mnt/udisk/music";
+    else if (strcmp(kind, "video") == 0) dir = use_tf ? "/mnt/card/Videos" : "/mnt/udisk/videos";
     else if (strcmp(kind, "storyimg") == 0) { mkdir("/mnt/udisk/storybooks", 0755); dir = "/mnt/udisk/storybooks/img"; }
     if (content_len == 0 || content_len > MAX_UPLOAD_SIZE) {
         send_json(cfd, 400, "{\"ok\":false,\"error\":\"invalid size\"}");

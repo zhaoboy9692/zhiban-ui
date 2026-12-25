@@ -1080,11 +1080,11 @@ typedef struct {
 #define KIDS_TILE_COUNT 6
 
 static const KidsTileDef g_kids_tiles[KIDS_TILE_COUNT] = {
-    {SCREEN_PET,         "宠物", "奶糖犬 · 互动",      "ic_pet.png",      rgb565(255, 168, 86)},
-    {SCREEN_HUB_LEARN,   "学习", "绘本 · 英语 · 闪卡", "ic_learn.png",    rgb565(72, 178, 252)},
-    {SCREEN_GAME_ISLAND, "游戏", "游戏岛 · 赢星星",    "ic_game.png",     rgb565(255, 114, 152)},
-    {SCREEN_HUB_AUDIO,   "听读", "儿歌 · 电台 · 翻译", "ic_audio.png",    rgb565(152, 118, 252)},
-    {SCREEN_HUB_TOOL,    "工具", "闹钟 · 天气 · 习惯", "ic_tool.png",     rgb565(56, 206, 148)},
+    {SCREEN_PET,         "宠物", "奶糖犬 · 互动",    "ic_pet.png",      rgb565(255, 168, 86)},
+    {SCREEN_HUB_LEARN,   "学习", "识字 · 古诗 · 绘本", "ic_learn.png",    rgb565(72, 178, 252)},
+    {SCREEN_GAME_ISLAND, "游戏", "益智游戏 · 赢星星",  "ic_game.png",     rgb565(255, 114, 152)},
+    {SCREEN_HUB_AUDIO,   "听读", "100首儿歌 · 电台",   "ic_audio.png",    rgb565(152, 118, 252)},
+    {SCREEN_HUB_TOOL,    "工具", "闹钟 · 天气 · 日历", "ic_tool.png",     rgb565(56, 206, 148)},
     {SCREEN_SETTINGS,    "设置", "网络 · 唤醒 · 屏保", "ic_settings.png", rgb565(108, 148, 255)}
 };
 
@@ -1166,14 +1166,16 @@ static void render_home(const AppState *st) {
     char wbrief[64];
     weather_get_brief(wbrief, sizeof(wbrief));
     const char *wtxt = wbrief[0] ? wbrief : "点击查看实时天气";
-    int ww = gfx_measure_text(wtxt, 17) + 46;
+    int ww = gfx_measure_text(wtxt, 15) + 48;
     if (ww < 180) ww = 180;
-    if (ww > 236) ww = 236;
+    if (ww > 240) ww = 240;
     r_weather.w = ww;
     gfx_fill_round_rect_alpha(r_weather.x, r_weather.y, r_weather.w, r_weather.h, 21, white, 232);
     gfx_stroke_round_rect(r_weather.x, r_weather.y, r_weather.w, r_weather.h, 21, 1, kt->card_border);
     gfx_fill_circle(r_weather.x + 22, r_weather.y + 21, 8, rgb565(255, 196, 56));
-    gfx_draw_text_bold(r_weather.x + 38, r_weather.y + 11, wtxt, 17, kt->title_ink);
+    gfx_set_clip(r_weather.x + 36, r_weather.y, r_weather.w - 44, r_weather.h);
+    gfx_draw_text_bold(r_weather.x + 38, r_weather.y + 13, wtxt, 15, kt->title_ink);
+    gfx_reset_clip();
 
     /* 3. 右上微状态栏：Wi-Fi + 电量 */
     const char *ssid = wifi_app_current_ssid();
@@ -1215,14 +1217,16 @@ static void render_home(const AppState *st) {
         if (assets_draw_icon(ic_file, r.x + 14, r.y + 16, 72, 72) != 0) {
             gfx_fill_round_rect(r.x + 14, r.y + 16, 72, 72, 18, g_kids_tiles[i].fallback_col);
         }
-        gfx_draw_text_bold(r.x + 98, r.y + 24, g_kids_tiles[i].label, 25, kt->title_ink);
+        gfx_draw_text_bold(r.x + 92, r.y + 22, g_kids_tiles[i].label, 25, kt->title_ink);
+        gfx_set_clip(r.x + 90, r.y + 52, r.w - 98, 42);
         if (g_kids_tiles[i].screen == SCREEN_PET) {
             char pmeta[48];
             snprintf(pmeta, sizeof(pmeta), "%s · 互动", pet_get_name());
-            gfx_draw_text(r.x + 98, r.y + 62, pmeta, 14, kt->sub_ink);
+            gfx_draw_text(r.x + 92, r.y + 62, pmeta, 13, kt->sub_ink);
         } else {
-            gfx_draw_text(r.x + 98, r.y + 62, g_kids_tiles[i].meta, 14, kt->sub_ink);
+            gfx_draw_text(r.x + 92, r.y + 62, g_kids_tiles[i].meta, 13, kt->sub_ink);
         }
+        gfx_reset_clip();
     }
 }
 
@@ -1471,9 +1475,9 @@ int main(int argc, char **argv) {
         if (!g_standby && st.is_sleeping) {
             web_ctrl_tick(&st);
             clock_alarm_bg_tick(&st);
-            elder_med_bg_tick(&st);
+            if (st.elder_mode) elder_med_bg_tick(&st);
             voice_hud_tick(st.now_ms);
-            int wake = (clock_alarm_is_ringing() || elder_med_is_ringing() || voice_hud_is_active());
+            int wake = (clock_alarm_is_ringing() || (st.elder_mode && elder_med_is_ringing()) || voice_hud_is_active());
             for (int i = 0; i < nev && !wake; i++) {
                 if (evs[i].type == TOUCH_DOWN || evs[i].type == TOUCH_TAP ||
                     evs[i].type == TOUCH_KEY_DOWN) {
@@ -1538,10 +1542,10 @@ int main(int argc, char **argv) {
         sysmon_bg_tick(&st);
         weather_tick(&st);
         clock_alarm_bg_tick(&st);
-        elder_med_bg_tick(&st);
-        elder_family_bg_tick(&st);
+        if (st.elder_mode) elder_med_bg_tick(&st);
+        if (st.elder_mode) elder_family_bg_tick(&st);
         if (st.sleep_timeout_min > 0 && !st.is_sleeping && !voice_hud_is_active() &&
-            !clock_alarm_is_ringing() && !elder_med_is_ringing() && st.screen != SCREEN_VIDEO &&
+            !clock_alarm_is_ringing() && !(st.elder_mode && elder_med_is_ringing()) && st.screen != SCREEN_VIDEO &&
             !storybook_is_playing()) {
             if (st.now_ms > g_last_activity_ms &&
                 (st.now_ms - g_last_activity_ms) >= (uint64_t)st.sleep_timeout_min * 60000ULL) {
@@ -1615,7 +1619,7 @@ int main(int argc, char **argv) {
             }
 
             if (evs[i].type == TOUCH_KEY_DOWN) {
-                if (elder_med_is_ringing()) {
+                if (st.elder_mode && elder_med_is_ringing()) {
                     elder_med_handle_overlay(&st, -1, -1);
                     st.need_redraw = 1;
                     continue;
@@ -1666,7 +1670,7 @@ int main(int argc, char **argv) {
                 }
             }
 
-            if (elder_med_is_ringing() && evs[i].type == TOUCH_TAP) {
+            if (st.elder_mode && elder_med_is_ringing() && evs[i].type == TOUCH_TAP) {
                 elder_med_handle_overlay(&st, evs[i].x, evs[i].y);
                 st.need_redraw = 1;
                 continue;
@@ -1765,7 +1769,7 @@ int main(int argc, char **argv) {
             if (screensaver_is_active() && !st.is_sleeping) {
                 screensaver_render(&st);
                 clock_alarm_render_overlay(&st);
-                elder_med_render_overlay(&st);
+                if (st.elder_mode) elder_med_render_overlay(&st);
                 fb_present();
                 st.need_redraw = 0;
                 usleep((useconds_t)loop_ms * 1000);
@@ -1816,7 +1820,7 @@ int main(int argc, char **argv) {
                 voice_hud_render(st.now_ms);
             }
             clock_alarm_render_overlay(&st);
-            elder_med_render_overlay(&st);
+            if (st.elder_mode) elder_med_render_overlay(&st);
             if (g_vol_osd_until_ms > 0) {
                 if (st.now_ms < g_vol_osd_until_ms) {
                     int w = gfx_width();

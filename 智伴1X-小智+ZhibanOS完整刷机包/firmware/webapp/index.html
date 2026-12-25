@@ -181,7 +181,11 @@ input[type=range]{width:100%;accent-color:var(--accent);height:6px}
   </div>
 
   <div class="card">
-    <h2>给宝宝传儿歌 <span class="sub">MP3 / WAV</span></h2>
+    <h2>给宝宝传儿歌 <span class="sub" id="tfTip">MP3 / WAV</span></h2>
+    <div class="btn-row" style="margin-bottom:8px">
+      <button class="btn active" id="tgtUdisk" onclick="setMusicTarget('udisk')">机身 U 盘</button>
+      <button class="btn" id="tgtTf" onclick="setMusicTarget('tf')">外挂 TF 卡</button>
+    </div>
     <div class="upload-box">
       <input type="file" id="musicFile" accept=".mp3,.wav,audio/mpeg,audio/wav">
       <button class="btn primary" style="flex:0 0 auto;min-width:74px" onclick="uploadMusic()">上传</button>
@@ -212,7 +216,12 @@ function applyStatus(d){
   $('themePill').textContent=isGirl?'女宝粉甜':'男宝蓝天';
   $('ipPill').textContent=d.ip||'已连接';
   $('batPill').textContent='电量 '+(d.battery_pct??'--')+'%'+(d.charging?' 充电中':'');
-  $('diskPill').textContent='U盘 '+(d.udisk_free_mb??0)+' / '+(d.udisk_total_mb??0)+' MB';
+  $('diskPill').textContent='U盘 '+(d.udisk_free_mb??0)+'/'+(d.udisk_total_mb??0)+'MB'+(d.tf_mounted?(' · TF '+(d.tf_free_mb??0)+'MB'):'');
+  window._tfMounted=!!d.tf_mounted;
+  $('tgtUdisk').textContent='机身 U 盘 (剩'+(d.udisk_free_mb??0)+'MB)';
+  $('tgtTf').textContent=d.tf_mounted?('外挂 TF 卡 (剩'+(d.tf_free_mb??0)+'MB)'):'外挂 TF 卡 (未插卡)';
+  $('tgtTf').disabled=!d.tf_mounted;
+  $('tgtTf').style.opacity=d.tf_mounted?'1':'.45';
 
   const st=d.study_today||{},sa=d.study_total||{};
   $('th').textContent=st.hanzi??0;$('ah').textContent='累计 '+(sa.hanzi??0)+' 次';
@@ -273,13 +282,22 @@ function fmtSize(b){
   if(b>=1048576)return(b/1048576).toFixed(1)+' MB';
   return Math.max(1,Math.round(b/1024))+' KB';
 }
+let musicTarget='udisk';
+function setMusicTarget(t){
+  if(t==='tf'&&!window._tfMounted){tip('未检测到外挂 TF 卡',true);return;}
+  musicTarget=t;
+  $('tgtUdisk').classList.toggle('active',t==='udisk');
+  $('tgtTf').classList.toggle('active',t==='tf');
+  loadMusic();
+}
 async function loadMusic(){
   const box=$('musicList');
+  const dir=(musicTarget==='tf')?'/mnt/card/Music':'/mnt/udisk/music';
   try{
-    const r=await fetch('/api/files?dir='+encodeURIComponent('/mnt/udisk/music'));
+    const r=await fetch('/api/files?dir='+encodeURIComponent(dir));
     const d=await r.json();
     const list=(d.items||[]).filter(x=>!x.is_dir);
-    if(!list.length){box.innerHTML='<div class="empty">还没有上传儿歌，选一首 MP3 传给宝宝听吧</div>';return;}
+    if(!list.length){box.innerHTML='<div class="empty">当前目录还没有儿歌，选一首 MP3 传给宝宝听吧</div>';return;}
     box.innerHTML='';
     list.forEach(it=>{
       const row=document.createElement('div');row.className='file-item';
@@ -294,9 +312,9 @@ async function loadMusic(){
 async function uploadMusic(){
   const f=$('musicFile').files[0];
   if(!f){tip('请先选择 MP3 或 WAV 文件',true);return;}
-  tip('正在上传 '+f.name+' ...');
+  tip('正在上传到'+(musicTarget==='tf'?'TF卡':'U盘')+'：'+f.name+' ...');
   try{
-    const r=await fetch('/api/upload?kind=music&name='+encodeURIComponent(f.name),{method:'POST',body:f});
+    const r=await fetch('/api/upload?kind=music&target='+musicTarget+'&name='+encodeURIComponent(f.name),{method:'POST',body:f});
     const d=await r.json();
     if(d&&d.ok){tip('上传成功：'+f.name);$('musicFile').value='';loadMusic();loadStatus();}
     else tip('上传失败：'+(d.error||'未知错误'),true);
