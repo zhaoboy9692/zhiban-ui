@@ -161,6 +161,20 @@ void files_init(void) {
     scan_dir();
 }
 
+void files_open_tf(AppState *st) {
+    g_root_idx = 1;
+    snprintf(g_cur_dir, sizeof(g_cur_dir), "%s", g_roots[1]);
+    g_page = 0;
+    g_selected = -1;
+    g_confirm_del = 0;
+    scan_dir();
+    if (g_entry_count > 0) {
+        snprintf(g_status, sizeof(g_status), "TF 卡已就绪，共 %d 项（单击选中，再点打开）", g_entry_count);
+    } else {
+        try_mount_tf(st);
+    }
+}
+
 void files_shutdown(void) {}
 
 static int total_pages(void) {
@@ -221,7 +235,11 @@ void files_handle_event(AppState *st, const TouchEvent *ev) {
             snprintf(g_cur_dir, sizeof(g_cur_dir), "%s", g_roots[i]);
             g_page = 0;
             scan_dir();
-            snprintf(g_status, sizeof(g_status), "已切换到 %s（共 %d 项）", g_cur_dir, g_entry_count);
+            if (i == 1 && g_entry_count == 0) {
+                try_mount_tf(st);
+            } else {
+                snprintf(g_status, sizeof(g_status), "已切换到 %s（共 %d 项）", g_cur_dir, g_entry_count);
+            }
             st->need_redraw = 1;
             return;
         }

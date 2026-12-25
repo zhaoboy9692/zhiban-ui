@@ -1106,7 +1106,7 @@ static const KidsTileDef g_kids_tiles[KIDS_TILE_COUNT] = {
     {SCREEN_HUB_LEARN,   "学习", "识字 · 古诗 · 绘本", "ic_learn.png",    rgb565(72, 178, 252)},
     {SCREEN_GAME_ISLAND, "游戏", "益智游戏 · 赢星星",  "ic_game.png",     rgb565(255, 114, 152)},
     {SCREEN_HUB_AUDIO,   "听读", "100首儿歌 · 电台",   "ic_audio.png",    rgb565(152, 118, 252)},
-    {SCREEN_HUB_TOOL,    "工具", "闹钟 · 天气 · 日历", "ic_tool.png",     rgb565(56, 206, 148)},
+    {SCREEN_HUB_TOOL,    "工具", "闹钟 · 天气 · 内存卡", "ic_tool.png",     rgb565(56, 206, 148)},
     {SCREEN_SETTINGS,    "设置", "网络 · 唤醒 · 屏保", "ic_settings.png", rgb565(108, 148, 255)}
 };
 

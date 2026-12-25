@@ -29,10 +29,11 @@ static const HubItem g_audio_items[3] = {
     {SCREEN_TRANSLATE, "双语翻译", "中英互译·点读发音", "ic_learn.png", rgb565(68, 206, 142)}
 };
 
-static const HubItem g_tool_items[3] = {
-    {SCREEN_CLOCK,    "时钟闹钟",   "大时钟·番茄·闹钟", "ic_sleep.png", rgb565(112, 148, 255)},
-    {SCREEN_WEATHER,  "实时天气",   "自动定位今日天气", "ic_wifi.png",  rgb565(255, 180, 62)},
-    {SCREEN_TODO_CAL, "好习惯待办", "每日打卡养成好习惯", "ic_chest.png", rgb565(56, 204, 138)}
+static const HubItem g_tool_items[4] = {
+    {SCREEN_CLOCK,    "时钟闹钟",   "大时钟·番茄·闹钟",   "ic_sleep.png", rgb565(112, 148, 255)},
+    {SCREEN_WEATHER,  "实时天气",   "自动定位今日天气",   "ic_wifi.png",  rgb565(255, 180, 62)},
+    {SCREEN_TODO_CAL, "好习惯待办", "每日打卡养成好习惯", "ic_chest.png", rgb565(56, 204, 138)},
+    {SCREEN_FILES,    "TF 内存卡",  "读内存卡·放歌看图",  "ic_tool.png",  rgb565(255, 126, 92)}
 };
 
 static const HubItem *get_hub_data(ScreenId screen, const char **title_out, int *count_out) {
@@ -46,7 +47,7 @@ static const HubItem *get_hub_data(ScreenId screen, const char **title_out, int 
         return g_audio_items;
     }
     *title_out = "宝宝工具";
-    *count_out = 3;
+    *count_out = 4;
     return g_tool_items;
 }
 
@@ -57,6 +58,11 @@ static void get_hub_card_rect(int idx, int count, Rect *out) {
         int ch = 162;
         int r = idx / 4, c = idx % 4;
         *out = (Rect){pad_x + c * (cw + gap_x), 124 + r * (ch + gap_y), cw, ch};
+    } else if (count == 4) {
+        int cw = (800 - 34 * 2 - 22) / 2;
+        int ch = 164;
+        int r = idx / 2, c = idx % 2;
+        *out = (Rect){34 + c * (cw + 22), 106 + r * (ch + 20), cw, ch};
     } else {
         int cw = (800 - 34 * 2 - 22 * 2) / 3;
         int ch = 264;
@@ -118,6 +124,14 @@ void hub_render(AppState *st) {
                                    items[i].title, 21, kt->title_ink);
             gfx_draw_text_centered((Rect){r.x + 6, r.y + 129, r.w - 12, 22},
                                    items[i].sub, 13, kt->sub_ink);
+        } else if (count == 4) {
+            if (assets_draw_icon(items[i].icon, r.x + 26, r.y + (r.h - 84) / 2, 84, 84) != 0) {
+                gfx_fill_circle(r.x + 68, r.y + r.h / 2, 38, items[i].accent);
+            }
+            gfx_set_clip(r.x + 124, r.y + 34, r.w - 138, 100);
+            gfx_draw_text_bold(r.x + 126, r.y + 44, items[i].title, 24, kt->title_ink);
+            gfx_draw_text(r.x + 126, r.y + 92, items[i].sub, 14, kt->sub_ink);
+            gfx_reset_clip();
         } else {
             if (assets_draw_icon(items[i].icon, r.x + (r.w - 92) / 2, r.y + 38, 92, 92) != 0) {
                 gfx_fill_circle(r.x + r.w / 2, r.y + 84, 42, items[i].accent);
@@ -159,6 +173,7 @@ void hub_handle_event(AppState *st, const TouchEvent *ev) {
                 case SCREEN_FM:              fm_reload(); break;
                 case SCREEN_TRANSLATE:       translate_reload(); break;
                 case SCREEN_TODO_CAL:        todo_reload(); break;
+                case SCREEN_FILES:           files_open_tf(st); break;
                 default: break;
             }
             st->need_redraw = 1;

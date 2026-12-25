@@ -180,6 +180,7 @@ void ebook_tts_stop(void);
 /* 6. Storage & TF Card File Manager */
 void files_init(void);
 void files_shutdown(void);
+void files_open_tf(AppState *st);
 void files_handle_event(AppState *st, const TouchEvent *ev);
 void files_render(AppState *st);
 
