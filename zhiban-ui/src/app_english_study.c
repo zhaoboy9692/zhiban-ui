@@ -25,6 +25,8 @@ typedef struct {
 
 static EnWord *g_words = NULL;
 static int g_word_cnt = 0;
+static int g_en_cap = 0;
+static int g_en_loaded = 0;
 static uint8_t *g_stars = NULL;  /* 0..3 熟练度星级 */
 static uint8_t *g_wrong = NULL;  /* 错题计数 */
 
@@ -89,10 +91,23 @@ static void en_speak(const char *text, int slow) {
     static const char hex[] = "0123456789ABCDEF";
     char enc[384], url[512], cache[160];
     size_t j = 0;
-    for (size_t i = 0; text[i] && j + 4 < sizeof(enc); i++) {
-        unsigned char c = (unsigned char)text[i];
-        if (isalnum(c) || c == '-' || c == '_' || c == '.') enc[j++] = (char)c;
-        else { enc[j++] = '%'; enc[j++] = hex[(c >> 4) & 0xF]; enc[j++] = hex[c & 0xF]; }
+    const char *p = text;
+    const char *end = text + strlen(text);
+    while (p < end) {
+        const char *cur = p;
+        utf8_next(&p, end);
+        size_t clen = (size_t)(p - cur);
+        size_t need = 0;
+        for (size_t k = 0; k < clen; k++) {
+            unsigned char c = (unsigned char)cur[k];
+            need += (isalnum(c) || c == '-' || c == '_' || c == '.') ? 1 : 3;
+        }
+        if (j + need >= sizeof(enc)) break;
+        for (size_t k = 0; k < clen; k++) {
+            unsigned char c = (unsigned char)cur[k];
+            if (isalnum(c) || c == '-' || c == '_' || c == '.') enc[j++] = (char)c;
+            else { enc[j++] = '%'; enc[j++] = hex[(c >> 4) & 0xF]; enc[j++] = hex[c & 0xF]; }
+        }
     }
     enc[j] = '\0';
     unsigned int h = en_hash(text);
@@ -135,9 +150,9 @@ static void en_save_prog(void) {
 }
 
 static void en_load_prog(void) {
-    if (!g_words || !g_stars || !g_wrong) return;
-    memset(g_stars, 0, MAX_EN_WORDS);
-    memset(g_wrong, 0, MAX_EN_WORDS);
+    if (!g_words || !g_stars || !g_wrong || g_en_cap <= 0) return;
+    memset(g_stars, 0, (size_t)g_en_cap);
+    memset(g_wrong, 0, (size_t)g_en_cap);
     FILE *f = fopen(EN_PROG_PATH, "r");
     if (!f) return;
     char line[128];
@@ -159,20 +174,56 @@ static void en_load_prog(void) {
 
 static void en_build_quiz(void);
 
-static void en_load_words(void) {
-    if (!g_words) g_words = (EnWord *)calloc(MAX_EN_WORDS, sizeof(EnWord));
-    if (!g_stars) g_stars = (uint8_t *)calloc(MAX_EN_WORDS, 1);
-    if (!g_wrong) g_wrong = (uint8_t *)calloc(MAX_EN_WORDS, 1);
-    if (!g_words) return;
-
+static void en_free_storage(void) {
+    free(g_words); g_words = NULL;
+    free(g_stars); g_stars = NULL;
+    free(g_wrong); g_wrong = NULL;
     g_word_cnt = 0;
+    g_en_cap = 0;
+    g_view_cnt = 0;
+    g_en_loaded = 0;
+}
+
+static FILE *en_open_data_file(void) {
     FILE *fp = fopen(EN_DATA_PATH, "r");
 #ifdef ZB_PREVIEW
     if (!fp) fp = fopen("../zhiban-studio/data/k12_english_default.txt", "r");
 #endif
+    return fp;
+}
+
+static void en_load_words(void) {
+    /* 统计文件实际词条数，按需分配内存（56MB RAM 下避免开机固定预占 858KB） */
+    int need = 0;
+    FILE *fp = en_open_data_file();
     if (fp) {
         char line[768];
-        while (fgets(line, sizeof(line), fp) && g_word_cnt < MAX_EN_WORDS) {
+        while (fgets(line, sizeof(line), fp) && need < MAX_EN_WORDS) {
+            if (!line[0] || line[0] == '#' || line[0] == '\r' || line[0] == '\n') continue;
+            if (strchr(line, '|')) need++;
+        }
+        fclose(fp);
+    }
+    if (need < 6) need = 6;
+    if (need > MAX_EN_WORDS) need = MAX_EN_WORDS;
+
+    if (!g_words || !g_stars || !g_wrong || g_en_cap < need) {
+        en_free_storage();
+        g_words = (EnWord *)calloc((size_t)need, sizeof(EnWord));
+        g_stars = (uint8_t *)calloc((size_t)need, 1);
+        g_wrong = (uint8_t *)calloc((size_t)need, 1);
+        if (!g_words || !g_stars || !g_wrong) {
+            en_free_storage();
+            return;
+        }
+        g_en_cap = need;
+    }
+
+    g_word_cnt = 0;
+    fp = en_open_data_file();
+    if (fp) {
+        char line[768];
+        while (fgets(line, sizeof(line), fp) && g_word_cnt < g_en_cap) {
             char *nl = strpbrk(line, "\r\n"); if (nl) *nl = '\0';
             if (!line[0] || line[0] == '#') continue;
             char *f[10];
@@ -203,13 +254,24 @@ static void en_load_words(void) {
         fclose(fp);
     }
     if (g_word_cnt == 0) {
-        for (int i = 0; i < 6; i++) g_words[g_word_cnt++] = g_fallback_en[i];
+        for (int i = 0; i < 6 && i < g_en_cap; i++) g_words[g_word_cnt++] = g_fallback_en[i];
     }
+    g_en_loaded = 1;
     en_load_prog();
+}
+
+static void en_rebuild_view(void);
+
+static void en_ensure_loaded(void) {
+    if (g_en_loaded && g_words && g_stars && g_wrong) return;
+    en_load_studio();
+    en_load_words();
+    en_rebuild_view();
 }
 
 static void en_rebuild_view(void) {
     g_view_cnt = 0;
+    if (!g_words || !g_stars || !g_wrong) return;
     for (int u = 1; u <= 6; u++) {
         if (g_unit_flt > 0 && u != g_unit_flt) continue;
         for (int i = 0; i < g_word_cnt; i++) {
@@ -227,10 +289,32 @@ static void en_rebuild_view(void) {
 static void en_replace_ci(const char *src, const char *needle, const char *rep, char *out, size_t cap) {
     size_t nlen = strlen(needle);
     if (!nlen) { snprintf(out, cap, "%s", src); return; }
+    /* 按完整单词边界匹配，并吞并常见屈折词尾（s/es/ed/ing 等）避免露出 ______s / ______ed */
     for (const char *p = src; *p; p++) {
+        if (p > src && isalpha((unsigned char)p[-1])) continue;
         if (strncasecmp(p, needle, nlen) == 0) {
-            snprintf(out, cap, "%.*s%s%s", (int)(p - src), src, rep, p + nlen);
-            return;
+            const char *after = p + nlen;
+            while (isalpha((unsigned char)*after)) after++;
+            /* 词尾超出原词不超过 4 字母（如 -ing/-ed/-es/-ies/-er/-est/-ly）视为同一单词变形 */
+            if ((size_t)(after - (p + nlen)) <= 4) {
+                snprintf(out, cap, "%.*s%s%s", (int)(p - src), src, rep, after);
+                return;
+            }
+        }
+    }
+    /* 回退：检查去掉末尾 e/y 后的词干（如 achieve->achieving, study->studied） */
+    if (nlen >= 4 && (needle[nlen - 1] == 'e' || needle[nlen - 1] == 'y')) {
+        size_t stem = nlen - 1;
+        for (const char *p = src; *p; p++) {
+            if (p > src && isalpha((unsigned char)p[-1])) continue;
+            if (strncasecmp(p, needle, stem) == 0) {
+                const char *after = p + stem;
+                while (isalpha((unsigned char)*after)) after++;
+                if ((size_t)(after - (p + stem)) <= 5) {
+                    snprintf(out, cap, "%.*s%s%s", (int)(p - src), src, rep, after);
+                    return;
+                }
+            }
         }
     }
     snprintf(out, cap, "%s", src);
@@ -333,15 +417,21 @@ static void en_step(int dir) {
     if (g_mode == 3) en_speak(g_words[g_view[g_pos]].word, 0);
 }
 
-void english_study_init(void) { en_load_studio(); en_load_words(); en_rebuild_view(); }
-void english_study_reload(void) { en_load_studio(); en_load_words(); en_rebuild_view(); }
+void english_study_init(void) {
+    /* 首次进入时按需分配，开机不预占 858KB RAM */
+    en_load_studio();
+}
+void english_study_reload(void) {
+    en_load_studio();
+    en_load_words();
+    en_rebuild_view();
+}
 void english_study_stop_audio(void) { if (g_en_spoke) { g_en_spoke = 0; sound_fx_stop(); } }
 void english_study_tick(AppState *st) { (void)st; }
 void english_study_shutdown(void) {
+    english_study_stop_audio();
     en_save_prog();
-    free(g_words); g_words = NULL;
-    free(g_stars); g_stars = NULL;
-    free(g_wrong); g_wrong = NULL;
+    en_free_storage();
 }
 
 static int en_seg_hit(Rect r, int n, int x, int y) {
@@ -351,6 +441,7 @@ static int en_seg_hit(Rect r, int n, int x, int y) {
 }
 
 void english_study_handle_event(AppState *st, const TouchEvent *ev) {
+    en_ensure_loaded();
     if (ev->type == TOUCH_SWIPE_LEFT) {
         if (g_list_open) { int mp = (g_view_cnt + 5) / 6; if (mp > 0) g_list_page = (g_list_page + 1) % mp; }
         else en_step(1);
@@ -362,7 +453,11 @@ void english_study_handle_event(AppState *st, const TouchEvent *ev) {
         st->need_redraw = 1; return;
     }
     if (ev->type != TOUCH_TAP) return;
-    if (app_handle_topbar_tap(st, ev->x, ev->y, 1)) return;
+    if (app_handle_topbar_tap(st, ev->x, ev->y, 1)) {
+        if (st->screen != SCREEN_ENGLISH_STUDY) english_study_stop_audio();
+        return;
+    }
+    if (!g_words || !g_stars || !g_wrong) return;
 
     EnLayout L; get_en_layout(&L);
 
@@ -478,43 +573,56 @@ static void render_en_list(const EnLayout *L) {
 
         char top[64], sub[64];
         snprintf(top, sizeof(top), "%d. %s", idx + 1, w->word);
+        gfx_set_clip(r.x + 10, r.y + 4, r.w - 88, 28);
         gfx_draw_text_bold(r.x + 12, r.y + 8, top, 15, UI->ink);
+        gfx_reset_clip();
 
-        const char *st_s = (g_stars[wi] >= 3) ? "★★★" : (g_stars[wi] == 2 ? "★★☆" : (g_stars[wi] == 1 ? "★☆☆" : "☆☆☆"));
-        gfx_draw_text(r.x + r.w - 72, r.y + 8, st_s, 12, g_stars[wi] >= 3 ? UI->ok : UI->muted);
+        const char *st_s = (g_stars[wi] >= 3) ? "熟3/3" : (g_stars[wi] == 2 ? "熟2/3" : (g_stars[wi] == 1 ? "熟1/3" : "未学"));
+        int stw = gfx_measure_text(st_s, 12);
+        gfx_draw_text(r.x + r.w - stw - 10, r.y + 8, st_s, 12, g_stars[wi] >= 3 ? UI->ok : UI->muted);
         en_utf8_trunc(sub, sizeof(sub), w->meaning, 15);
+        gfx_set_clip(r.x + 10, r.y + 32, r.w - 20, r.h - 34);
         gfx_draw_text(r.x + 12, r.y + 36, sub, 12, UI->ink_soft);
+        gfx_reset_clip();
     }
 }
 
 static void render_en_learn(const EnLayout *L, int cur) {
     const EnWord *w = &g_words[cur];
     Rect c = L->card;
-    const char *st_s = (g_stars[cur] >= 3) ? "★★★" : (g_stars[cur] == 2 ? "★★☆" : (g_stars[cur] == 1 ? "★☆☆" : "☆☆☆"));
+    const char *st_s = (g_stars[cur] >= 3) ? "熟3/3" : (g_stars[cur] == 2 ? "熟2/3" : (g_stars[cur] == 1 ? "熟1/3" : "未学"));
     char meta[112];
     snprintf(meta, sizeof(meta), "U%d·%s · %d/%d · %s%s",
              w->unit, w->unit_name, g_pos + 1, g_view_cnt, st_s,
              g_wrong[cur] ? " · 错题" : "");
+    gfx_set_clip(c.x + 12, c.y + 6, c.w - 154, 28);
     gfx_draw_text(c.x + 16, c.y + 10, meta, 12, g_wrong[cur] ? UI->danger : UI->muted);
+    gfx_reset_clip();
 
     static const char *v_lbls[3] = {"看详情 >", "遮罩背诵", "回主卡"};
     ui_btn(L->btn_detail, v_lbls[g_card_view], UI_BTN_QUIET, 0, 12);
 
     if (g_card_view == 0) {
+        gfx_set_clip(c.x + 14, c.y + 30, c.w - 28, 44);
         gfx_draw_text_bold(c.x + 18, c.y + 34, w->word, 32, UI->ink);
         int ww = gfx_measure_text(w->word, 32);
         gfx_draw_text(c.x + 28 + ww, c.y + 42, w->phonetic, 14, UI->accent);
+        gfx_reset_clip();
         ui_hairline(c.x + 16, c.y + 76, c.w - 32);
+        gfx_set_clip(c.x + 14, c.y + 80, c.w - 28, 56);
         gfx_draw_text_bold(c.x + 18, c.y + 84, w->meaning, 16, UI->ink);
         if (w->collocation[0]) {
             char col[128];
             snprintf(col, sizeof(col), "搭配: %s", w->collocation);
             gfx_draw_text(c.x + 18, c.y + 114, col, 12, UI->accent);
         }
+        gfx_reset_clip();
         Rect eb = {c.x + 18, c.y + 142, c.w - 36, 48};
         gfx_draw_text_page(eb, w->example_en, (int)strlen(w->example_en), 0, 13, 4, UI->ink);
         if (w->example_cn[0]) {
+            gfx_set_clip(c.x + 14, c.y + c.h - 34, c.w - 28, 28);
             gfx_draw_text(c.x + 18, c.y + c.h - 32, w->example_cn, 12, UI->muted);
+            gfx_reset_clip();
         }
     } else if (g_card_view == 1) {
         /* 拓展详卡：完整搭配、双语例句与词根巧记 */
@@ -592,6 +700,7 @@ static void render_en_quiz(const EnLayout *L, int cur) {
 }
 
 void english_study_render(AppState *st) {
+    en_ensure_loaded();
     gfx_clear_wallpaper(st->wallpaper_theme);
     app_draw_topbar(st, "英语学堂 · 小初高词书", 1);
 
@@ -601,11 +710,13 @@ void english_study_render(AppState *st) {
 
     int wcnt = 0;
     char uname[36] = "";
-    for (int i = 0; i < g_word_cnt; i++) {
-        if (g_words[i].stage == g_stage) {
-            if (g_wrong[i]) wcnt++;
-            if (g_unit_flt > 0 && g_words[i].unit == g_unit_flt && !uname[0])
-                snprintf(uname, sizeof(uname), "%s", g_words[i].unit_name);
+    if (g_words && g_wrong) {
+        for (int i = 0; i < g_word_cnt; i++) {
+            if (g_words[i].stage == g_stage) {
+                if (g_wrong[i]) wcnt++;
+                if (g_unit_flt > 0 && g_words[i].unit == g_unit_flt && !uname[0])
+                    snprintf(uname, sizeof(uname), "%s", g_words[i].unit_name);
+            }
         }
     }
     char ubtn[64], wrbtn[32];
@@ -620,7 +731,9 @@ void english_study_render(AppState *st) {
     ui_segmented(L.seg_mode, modes, 4, g_mode, 13);
 
     ui_card(L.card, 0);
-    if (g_view_cnt <= 0) {
+    if (!g_words || !g_stars || !g_wrong) {
+        gfx_draw_text_centered(L.card, "内存不足，词库加载失败", 15, UI->danger);
+    } else if (g_view_cnt <= 0) {
         gfx_draw_text_centered(L.card, g_wrong_only ? "当前学段暂无错题，继续加油！" : "当前单元暂无单词，可在后台添加词库", 15, UI->muted);
     } else if (g_list_open) {
         render_en_list(&L);
@@ -646,8 +759,8 @@ void english_study_render(AppState *st) {
     } else {
         ui_btn(L.bot4[0], "朗读单词", UI_BTN_GHOST, 0, 14);
         ui_btn(L.bot4[1], g_mode == 1 ? (g_quiz_rev ? "切英选汉" : "切汉选英") : "朗读例句", UI_BTN_QUIET, 0, 13);
-        int cur = g_view_cnt ? g_view[g_pos] : 0;
-        ui_btn(L.bot4[2], (g_view_cnt && g_stars[cur] >= 3) ? "已掌握 ★" : "标为掌握", UI_BTN_QUIET, 0, 13);
+        int cur = (g_view_cnt > 0 && g_stars) ? g_view[g_pos] : 0;
+        ui_btn(L.bot4[2], (g_view_cnt > 0 && g_stars && g_stars[cur] >= 3) ? "[已掌握]" : "标为掌握", UI_BTN_QUIET, 0, 13);
         ui_btn(L.bot4[3], "下一题", UI_BTN_PRIMARY, 0, 14);
     }
 }

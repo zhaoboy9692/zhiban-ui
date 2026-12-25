@@ -2,6 +2,7 @@
 #include "assets.h"
 #include "kid_theme.h"
 
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -67,6 +68,17 @@ static void wakeup_load(void) {
     fclose(f);
 }
 
+#ifndef ZB_PREVIEW
+static void *wakeup_apply_worker(void *arg) {
+    char *cmd = (char *)arg;
+    if (cmd) {
+        (void)system(cmd);
+        free(cmd);
+    }
+    return NULL;
+}
+#endif
+
 static void wakeup_save_apply(void) {
 #ifndef ZB_PREVIEW
     FILE *f = fopen(WAKEUP_CONF, "w");
@@ -78,13 +90,23 @@ static void wakeup_save_apply(void) {
     char q_py[256], cmd[512];
     float eff_thresh = g_enabled ? g_thresh : 0.99f;
     sh_single_quote(g_pinyin, q_py, sizeof(q_py));
-    /* 安全保存配置，严禁强杀 sair（防止 ALSA/共享内存信号量死锁），由用户点击右上「重启生效」 */
+    /* 安全异步保存配置，严禁强杀 sair（防止 ALSA/共享内存信号量死锁），由用户点击右上「重启生效」 */
     snprintf(cmd, sizeof(cmd),
              "/var/upgrade/mp_cli set_cfg MAIN_WAKE_WORD %s >/dev/null 2>&1; "
              "/var/upgrade/mp_cli set_cfg MAIN_WAKE_THRESH %.2f >/dev/null 2>&1; "
              "sync",
              q_py, eff_thresh);
-    (void)system(cmd);
+    char *copy = strdup(cmd);
+    if (copy) {
+        pthread_t th;
+        pthread_attr_t attr;
+        pthread_attr_init(&attr);
+        pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+        if (pthread_create(&th, &attr, wakeup_apply_worker, copy) != 0) {
+            free(copy);
+        }
+        pthread_attr_destroy(&attr);
+    }
     g_need_reboot = 1;
     snprintf(g_tip, sizeof(g_tip), g_enabled ? "已保存！点击右上「重启生效」后即可呼叫新名字" : "已关闭唤醒！点击右上「重启生效」");
 #else
@@ -107,7 +129,7 @@ static void draw_wakeup_topbar(const KidTheme *kt) {
     gfx_fill_rect(0, 73, 800, 2, kt->topbar_line);
     Rect b_back = {18, 14, 108, 46};
     gfx_fill_round_rect(b_back.x, b_back.y, b_back.w, b_back.h, 23, kt->back_btn);
-    gfx_draw_text_centered(b_back, "‹ 返回", 20, rgb565(255, 255, 255));
+    gfx_draw_text_centered(b_back, "< 返回", 20, rgb565(255, 255, 255));
     gfx_draw_text_centered((Rect){180, 14, 440, 46}, "语音唤醒", 28, kt->title_ink);
 
     Rect b_reb = {632, 14, 150, 46};
@@ -203,7 +225,7 @@ void wakeup_handle_event(AppState *st, const TouchEvent *ev) {
 
     Rect b_back = {18, 14, 108, 46};
     if (rect_contains(b_back, ev->x, ev->y)) {
-        st->screen = SCREEN_HOME;
+        st->screen = SCREEN_SETTINGS;
         st->need_redraw = 1;
         return;
     }

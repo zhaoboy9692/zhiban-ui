@@ -9,6 +9,7 @@
 #define MAX_POEMS 60
 #define FC_EN_PATH   "/mnt/udisk/flashcards_en.txt"
 #define FC_POEM_PATH "/mnt/udisk/flashcards_poem.txt"
+#define FC_PROG_PATH "/mnt/udisk/flashcard_progress.txt"
 
 typedef struct {
     char word[48];
@@ -86,6 +87,65 @@ static PoemCard g_poems[MAX_POEMS];
 static int g_poem_count = 0;
 static uint8_t g_mastered_words[MAX_WORDS];
 static uint8_t g_mastered_poems[MAX_POEMS];
+static uint8_t g_rewarded_words[MAX_WORDS];
+static uint8_t g_rewarded_poems[MAX_POEMS];
+
+static void save_fc_progress(void) {
+    FILE *f = fopen(FC_PROG_PATH ".tmp", "w");
+    if (!f) return;
+    for (int i = 0; i < g_word_count && i < MAX_WORDS; i++) {
+        if (g_mastered_words[i] || g_rewarded_words[i]) {
+            fprintf(f, "W|%s|%d|%d\n", g_words[i].word,
+                    g_mastered_words[i] ? 1 : 0, g_rewarded_words[i] ? 1 : 0);
+        }
+    }
+    for (int i = 0; i < g_poem_count && i < MAX_POEMS; i++) {
+        if (g_mastered_poems[i] || g_rewarded_poems[i]) {
+            fprintf(f, "P|%s|%d|%d\n", g_poems[i].title,
+                    g_mastered_poems[i] ? 1 : 0, g_rewarded_poems[i] ? 1 : 0);
+        }
+    }
+    if (fclose(f) == 0) rename(FC_PROG_PATH ".tmp", FC_PROG_PATH);
+}
+
+static void load_fc_progress(void) {
+    memset(g_mastered_words, 0, sizeof(g_mastered_words));
+    memset(g_mastered_poems, 0, sizeof(g_mastered_poems));
+    memset(g_rewarded_words, 0, sizeof(g_rewarded_words));
+    memset(g_rewarded_poems, 0, sizeof(g_rewarded_poems));
+    FILE *f = fopen(FC_PROG_PATH, "r");
+    if (!f) return;
+    char line[160];
+    while (fgets(line, sizeof(line), f)) {
+        char *nl = strpbrk(line, "\r\n");
+        if (nl) *nl = '\0';
+        char *p1 = strchr(line, '|');
+        char *p2 = p1 ? strchr(p1 + 1, '|') : NULL;
+        char *p3 = p2 ? strchr(p2 + 1, '|') : NULL;
+        if (!p1 || !p2) continue;
+        *p1 = '\0'; *p2 = '\0';
+        int m = atoi(p2 + 1) ? 1 : 0;
+        int r = p3 ? (atoi(p3 + 1) ? 1 : 0) : m;
+        if (line[0] == 'W') {
+            for (int i = 0; i < g_word_count && i < MAX_WORDS; i++) {
+                if (strcmp(g_words[i].word, p1 + 1) == 0) {
+                    g_mastered_words[i] = (uint8_t)m;
+                    g_rewarded_words[i] = (uint8_t)(r || m);
+                    break;
+                }
+            }
+        } else if (line[0] == 'P') {
+            for (int i = 0; i < g_poem_count && i < MAX_POEMS; i++) {
+                if (strcmp(g_poems[i].title, p1 + 1) == 0) {
+                    g_mastered_poems[i] = (uint8_t)m;
+                    g_rewarded_poems[i] = (uint8_t)(r || m);
+                    break;
+                }
+            }
+        }
+    }
+    fclose(f);
+}
 
 static int g_tab = 0; /* 0=English, 1=Poetry, 2=Mental Math */
 static int g_word_idx = 0;
@@ -174,18 +234,40 @@ static void load_flashcards(void) {
         g_poem_count = 20;
     }
     if (g_poem_idx >= g_poem_count) g_poem_idx = 0;
+    load_fc_progress();
+}
+
+static unsigned int fc_hash(const char *s) {
+    unsigned int h = 2166136261u;
+    for (; s && *s; s++) { h ^= (unsigned char)*s; h *= 16777619u; }
+    return h;
 }
 
 static void url_encode_word(const char *src, char *dst, size_t cap) {
     static const char hex[] = "0123456789ABCDEF";
+    if (!cap) return;
     size_t j = 0;
-    for (size_t i = 0; src[i] && j + 4 < cap; i++) {
-        unsigned char c = (unsigned char)src[i];
-        if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
-            (c >= '0' && c <= '9') || c == '-' || c == '_') {
-            dst[j++] = (char)c;
-        } else {
-            dst[j++] = '%'; dst[j++] = hex[(c >> 4) & 0xF]; dst[j++] = hex[c & 0xF];
+    const char *p = src ? src : "";
+    const char *end = p + strlen(p);
+    while (p < end) {
+        const char *cur = p;
+        utf8_next(&p, end);
+        size_t clen = (size_t)(p - cur);
+        size_t need = 0;
+        for (size_t k = 0; k < clen; k++) {
+            unsigned char c = (unsigned char)cur[k];
+            need += ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                     (c >= '0' && c <= '9') || c == '-' || c == '_') ? 1 : 3;
+        }
+        if (j + need >= cap) break;
+        for (size_t k = 0; k < clen; k++) {
+            unsigned char c = (unsigned char)cur[k];
+            if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                (c >= '0' && c <= '9') || c == '-' || c == '_') {
+                dst[j++] = (char)c;
+            } else {
+                dst[j++] = '%'; dst[j++] = hex[(c >> 4) & 0xF]; dst[j++] = hex[c & 0xF];
+            }
         }
     }
     dst[j] = '\0';
@@ -193,19 +275,11 @@ static void url_encode_word(const char *src, char *dst, size_t cap) {
 
 static void speak_word(const char *word, int accent_type) {
     if (!word || !word[0]) return;
-    char enc[192], url[320], cache[256];
+    sound_fx_stop();
+    char enc[256], url[384], cache[160];
     url_encode_word(word, enc, sizeof(enc));
     snprintf(url, sizeof(url), "http://dict.youdao.com/dictvoice?audio=%s&type=%d", enc, accent_type);
-    /* Safe filename for cache */
-    char safe[48];
-    size_t j = 0;
-    for (size_t i = 0; word[i] && j < 40; i++) {
-        char c = word[i];
-        if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) safe[j++] = c;
-        else safe[j++] = '_';
-    }
-    safe[j] = '\0';
-    snprintf(cache, sizeof(cache), "/mnt/udisk/tts_cache/%s_%d.mp3", safe, accent_type);
+    snprintf(cache, sizeof(cache), "/mnt/udisk/tts_cache/fc_%08x_%d.mp3", fc_hash(word), accent_type);
     sound_fx_play_mp3_url(url, cache);
 }
 
@@ -226,20 +300,32 @@ static void gen_math_question(void) {
         g_math_ans = g_math_a * g_math_b;
     }
     int correct_pos = rand() % 4;
+    for (int i = 0; i < 4; i++) g_math_opts[i] = -1;
+    g_math_opts[correct_pos] = g_math_ans;
     for (int i = 0; i < 4; i++) {
-        if (i == correct_pos) {
-            g_math_opts[i] = g_math_ans;
-        } else {
-            int delta = (rand() % 9) + 1;
+        if (i == correct_pos) continue;
+        int cand = -1;
+        for (int tries = 0; tries < 64; tries++) {
+            int delta = (rand() % 12) + 1;
             if (rand() % 2) delta = -delta;
-            int cand = g_math_ans + delta;
-            if (cand <= 0) cand = g_math_ans + (i + 1) * 2;
-            for (int j = 0; j < i; j++) {
-                if (g_math_opts[j] == cand) cand += 3;
+            int v = g_math_ans + delta;
+            if (v <= 0 || v == g_math_ans) continue;
+            int dup = 0;
+            for (int j = 0; j < 4; j++) {
+                if (g_math_opts[j] == v) { dup = 1; break; }
             }
-            if (cand == g_math_ans) cand += 5;
-            g_math_opts[i] = cand;
+            if (!dup) { cand = v; break; }
         }
+        if (cand <= 0) {
+            cand = g_math_ans + 1;
+            while (1) {
+                int dup = 0;
+                for (int j = 0; j < 4; j++) if (g_math_opts[j] == cand) { dup = 1; break; }
+                if (!dup && cand > 0) break;
+                cand++;
+            }
+        }
+        g_math_opts[i] = cand;
     }
 }
 
@@ -253,15 +339,20 @@ void flashcard_reload(void) {
 }
 
 void flashcard_shutdown(void) {
+    sound_fx_stop();
+    save_fc_progress();
 }
 
 static void get_fc_rects(Rect tabs[3], Rect *card, Rect btns[4], Rect math_opts[4],
-                         Rect *b_us, Rect *b_uk, Rect *b_auto) {
+                         Rect *b_us, Rect *b_uk, Rect *b_auto, Rect *b_next_m) {
     int w = gfx_width(), h = gfx_height();
     int ty = TOPBAR_H + 10;
-    int tw = (w - 64) / 3;
+    int seg_w = w - 40;
+    int seg = (seg_w - 8) / 3;
     for (int i = 0; i < 3; i++) {
-        tabs[i] = (Rect){20 + i * (tw + 12), ty, tw, 50};
+        int tx = 20 + 4 + i * seg;
+        int tw = (i == 2) ? (20 + seg_w - 4 - tx) : seg;
+        tabs[i] = (Rect){tx, ty, tw, 50};
     }
     *card = (Rect){20, ty + 60, w - 40, h - (ty + 60) - 76};
     int bw = (w - 40 - 42) / 4;
@@ -276,9 +367,10 @@ static void get_fc_rects(Rect tabs[3], Rect *card, Rect btns[4], Rect math_opts[
     math_opts[2] = (Rect){card->x + 22, oy + oh + 14, ow, oh};
     math_opts[3] = (Rect){card->x + 42 + ow, oy + oh + 14, ow, oh};
 
-    *b_us   = (Rect){card->x + 24, card->y + card->h - 68, 176, 54};
-    *b_uk   = (Rect){card->x + 214, card->y + card->h - 68, 176, 54};
-    *b_auto = (Rect){card->x + card->w - 196, card->y + card->h - 68, 172, 54};
+    *b_us     = (Rect){card->x + 24, card->y + card->h - 68, 176, 54};
+    *b_uk     = (Rect){card->x + 214, card->y + card->h - 68, 176, 54};
+    *b_auto   = (Rect){card->x + card->w - 196, card->y + card->h - 68, 172, 54};
+    *b_next_m = (Rect){w / 2 - 110, h - 66, 220, 56};
 }
 
 static void step_card(int dir) {
@@ -297,13 +389,17 @@ void flashcard_handle_event(AppState *st, const TouchEvent *ev) {
         if (ev->type == TOUCH_SWIPE_RIGHT) { step_card(-1); st->need_redraw = 1; return; }
     }
     if (ev->type != TOUCH_TAP) return;
-    if (app_handle_topbar_tap(st, ev->x, ev->y, 1)) return;
+    if (app_handle_topbar_tap(st, ev->x, ev->y, 1)) {
+        if (st->screen != SCREEN_FLASHCARD) sound_fx_stop();
+        return;
+    }
 
-    Rect tabs[3], card, btns[4], mopts[4], b_us, b_uk, b_auto;
-    get_fc_rects(tabs, &card, btns, mopts, &b_us, &b_uk, &b_auto);
+    Rect tabs[3], card, btns[4], mopts[4], b_us, b_uk, b_auto, b_next_m;
+    get_fc_rects(tabs, &card, btns, mopts, &b_us, &b_uk, &b_auto, &b_next_m);
 
     for (int i = 0; i < 3; i++) {
         if (rect_contains(tabs[i], ev->x, ev->y)) {
+            if (g_tab != i) sound_fx_stop();
             g_tab = i;
             g_flipped = 0;
             st->need_redraw = 1;
@@ -335,12 +431,20 @@ void flashcard_handle_event(AppState *st, const TouchEvent *ev) {
             g_flipped = !g_flipped;
             st->need_redraw = 1;
         } else if (rect_contains(btns[2], ev->x, ev->y)) {
-            if (g_tab == 0 && g_word_idx < MAX_WORDS) {
+            if (g_tab == 0 && g_word_idx < MAX_WORDS && g_word_count > 0) {
                 g_mastered_words[g_word_idx] ^= 1;
-                if (g_mastered_words[g_word_idx]) study_log_add(3);
-            } else if (g_tab == 1 && g_poem_idx < MAX_POEMS) {
+                if (g_mastered_words[g_word_idx] && !g_rewarded_words[g_word_idx]) {
+                    g_rewarded_words[g_word_idx] = 1;
+                    study_log_add(3);
+                }
+                save_fc_progress();
+            } else if (g_tab == 1 && g_poem_idx < MAX_POEMS && g_poem_count > 0) {
                 g_mastered_poems[g_poem_idx] ^= 1;
-                if (g_mastered_poems[g_poem_idx]) study_log_add(2);
+                if (g_mastered_poems[g_poem_idx] && !g_rewarded_poems[g_poem_idx]) {
+                    g_rewarded_poems[g_poem_idx] = 1;
+                    study_log_add(2);
+                }
+                save_fc_progress();
             }
             sound_fx_play(SFX_DING);
             st->need_redraw = 1;
@@ -369,7 +473,7 @@ void flashcard_handle_event(AppState *st, const TouchEvent *ev) {
                 return;
             }
         }
-        if (rect_contains(btns[3], ev->x, ev->y) || rect_contains(btns[1], ev->x, ev->y)) {
+        if (rect_contains(b_next_m, ev->x, ev->y)) {
             gen_math_question();
             st->need_redraw = 1;
         }
@@ -380,33 +484,42 @@ void flashcard_render(AppState *st) {
     gfx_clear_wallpaper(st->wallpaper_theme);
     app_draw_topbar(st, "英语闪卡", 1);
 
-    Rect tabs[3], card, btns[4], mopts[4], b_us, b_uk, b_auto;
-    get_fc_rects(tabs, &card, btns, mopts, &b_us, &b_uk, &b_auto);
+    Rect tabs[3], card, btns[4], mopts[4], b_us, b_uk, b_auto, b_next_m;
+    get_fc_rects(tabs, &card, btns, mopts, &b_us, &b_uk, &b_auto, &b_next_m);
 
     char t0[32], t1[32];
     snprintf(t0, sizeof(t0), "英语单词 (%d)", g_word_count);
     snprintf(t1, sizeof(t1), "诗词/背诵 (%d)", g_poem_count);
     const char *tnames[3] = {t0, t1, "心算口算"};
-    ui_segmented((Rect){tabs[0].x, tabs[0].y, tabs[2].x + tabs[2].w - tabs[0].x, tabs[0].h},
-                 tnames, 3, g_tab, 17);
+    ui_segmented((Rect){20, TOPBAR_H + 10, gfx_width() - 40, 50}, tnames, 3, g_tab, 17);
 
     ui_card(card, 0);
 
     if (g_tab == 0 && g_word_count > 0) {
-        WordCard wc = g_words[g_word_idx];
+        const WordCard *wc = &g_words[g_word_idx];
         int done = g_mastered_words[g_word_idx];
         char idx_s[64];
         snprintf(idx_s, sizeof(idx_s), "%d / %d  %s", g_word_idx + 1, g_word_count,
-                 done ? "★ 已掌握" : "点击卡片显示中文释义");
+                 done ? "[已掌握]" : "点击卡片显示中文释义");
         gfx_draw_text(card.x + 22, card.y + 12, idx_s, 14, done ? COL_EMERALD : UI->muted);
 
-        gfx_draw_text_centered((Rect){card.x + 20, card.y + 38, card.w - 40, 52}, wc.word, 46, COL_TEXT);
-        gfx_draw_text_centered((Rect){card.x + 20, card.y + 94, card.w - 40, 28}, wc.phonetic, 21, COL_CYAN);
+        gfx_set_clip(card.x + 16, card.y + 36, card.w - 32, 56);
+        gfx_draw_text_centered((Rect){card.x + 20, card.y + 38, card.w - 40, 52}, wc->word, 46, COL_TEXT);
+        gfx_set_clip(card.x + 16, card.y + 92, card.w - 32, 32);
+        gfx_draw_text_centered((Rect){card.x + 20, card.y + 94, card.w - 40, 28}, wc->phonetic, 21, COL_CYAN);
+        gfx_reset_clip();
 
         if (g_flipped) {
             ui_hairline(card.x + 22, card.y + 124, card.w - 44);
-            gfx_draw_text_centered((Rect){card.x + 30, card.y + 134, card.w - 60, 32}, wc.meaning, 23, UI->ink);
-            gfx_draw_text_centered((Rect){card.x + 30, card.y + 164, card.w - 60, 28}, wc.example, 17, COL_TEXT);
+            Rect mbox = {card.x + 26, card.y + 130, card.w - 52, 32};
+            gfx_set_clip(mbox.x, mbox.y, mbox.w, mbox.h);
+            gfx_draw_text_centered(mbox, wc->meaning, 20, UI->ink);
+            gfx_reset_clip();
+            Rect ebox = {card.x + 26, card.y + 164, card.w - 52, card.h - 236};
+            if (ebox.h < 28) ebox.h = 28;
+            gfx_set_clip(ebox.x, ebox.y, ebox.w, ebox.h);
+            gfx_draw_text_page(ebox, wc->example, (int)strlen(wc->example), 0, 15, 4, COL_TEXT);
+            gfx_reset_clip();
         } else {
             gfx_draw_text_centered((Rect){card.x + 20, card.y + 142, card.w - 40, 36},
                                    "[ 点击此处翻转查看释义与例句 ]", 21, COL_MUTED);
@@ -417,23 +530,30 @@ void flashcard_render(AppState *st) {
         ui_btn(b_auto, g_auto_speak ? "自动发音 开" : "自动发音 关",
                g_auto_speak ? UI_BTN_PRIMARY : UI_BTN_QUIET, 0, 16);
     } else if (g_tab == 1 && g_poem_count > 0) {
-        PoemCard pc = g_poems[g_poem_idx];
+        const PoemCard *pc = &g_poems[g_poem_idx];
         int done = g_mastered_poems[g_poem_idx];
         char idx_s[48];
         snprintf(idx_s, sizeof(idx_s), "%d / %d  %s", g_poem_idx + 1, g_poem_count,
-                 done ? "★ 已背诵" : "点击卡片查看赏析");
+                 done ? "[已背诵]" : "点击卡片查看赏析");
         gfx_draw_text(card.x + 22, card.y + 14, idx_s, 14, done ? COL_EMERALD : UI->muted);
 
-        gfx_draw_text_centered((Rect){card.x + 20, card.y + 40, card.w - 40, 38}, pc.title, 30, UI->ink);
-        gfx_draw_text_centered((Rect){card.x + 20, card.y + 78, card.w - 40, 26}, pc.author, 15, UI->muted);
+        gfx_set_clip(card.x + 16, card.y + 38, card.w - 32, 42);
+        gfx_draw_text_centered((Rect){card.x + 20, card.y + 40, card.w - 40, 38}, pc->title, 30, UI->ink);
+        gfx_set_clip(card.x + 16, card.y + 76, card.w - 32, 30);
+        gfx_draw_text_centered((Rect){card.x + 20, card.y + 78, card.w - 40, 26}, pc->author, 15, UI->muted);
+        gfx_reset_clip();
 
         if (!g_flipped) {
             Rect pbox = {card.x + 36, card.y + 116, card.w - 72, card.h - 130};
-            gfx_draw_text_page(pbox, pc.lines, (int)strlen(pc.lines), 0, 27, 12, COL_TEXT);
+            gfx_set_clip(pbox.x, pbox.y, pbox.w, pbox.h);
+            gfx_draw_text_page(pbox, pc->lines, (int)strlen(pc->lines), 0, 27, 12, COL_TEXT);
+            gfx_reset_clip();
         } else {
             ui_hairline(card.x + 22, card.y + 112, card.w - 44);
             Rect mbox = {card.x + 38, card.y + 130, card.w - 76, card.h - 150};
-            gfx_draw_text_page(mbox, pc.meaning, (int)strlen(pc.meaning), 0, 23, 10, COL_EMERALD);
+            gfx_set_clip(mbox.x, mbox.y, mbox.w, mbox.h);
+            gfx_draw_text_page(mbox, pc->meaning, (int)strlen(pc->meaning), 0, 23, 10, COL_EMERALD);
+            gfx_reset_clip();
         }
     } else {
         char stat_s[80];
@@ -462,8 +582,6 @@ void flashcard_render(AppState *st) {
         const int bkinds[4] = {UI_BTN_GHOST, UI_BTN_QUIET, UI_BTN_GHOST, UI_BTN_GHOST};
         for (int i = 0; i < 4; i++) ui_btn(btns[i], blabels[i], bkinds[i], 0, 17);
     } else {
-        int w = gfx_width(), h = gfx_height();
-        Rect b_next_m = {w / 2 - 110, h - 66, 220, 56};
         ui_btn(b_next_m, "下一题", UI_BTN_PRIMARY, 0, 19);
     }
 }

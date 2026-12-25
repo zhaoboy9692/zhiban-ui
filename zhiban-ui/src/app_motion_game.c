@@ -6,6 +6,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+extern int game_island_consume_play(AppState *st);
+
 #define AXIS_PATH "/sys/class/input/input1/axis_data"
 
 static int g_mode = 0; /* 0=Tilt Maze, 1=Shake Decision */
@@ -142,7 +144,7 @@ static int hits_wall(float x, float y, float rad) {
 static void get_motion_rects(Rect *t0, Rect *t1, Rect *b_cal, Rect *b_flip, Rect *b_act, Rect *arena) {
     int w = gfx_width(), h = gfx_height();
     int y = TOPBAR_H + 10;
-    *t0     = (Rect){20, y, 146, 50};
+    *t0     = (Rect){20, y, 156, 50};
     *t1     = (Rect){176, y, 156, 50};
     *b_cal  = (Rect){w - 394, y, 118, 50};
     *b_flip = (Rect){w - 266, y, 118, 50};
@@ -162,35 +164,42 @@ void motion_handle_event(AppState *st, const TouchEvent *ev) {
     Rect t0, t1, b_cal, b_flip, b_act, arena;
     get_motion_rects(&t0, &t1, &b_cal, &b_flip, &b_act, &arena);
 
-    if (rect_contains(t0, ev->x, ev->y)) { g_mode = 0; st->need_redraw = 1; return; }
-    if (rect_contains(t1, ev->x, ev->y)) { g_mode = 1; st->need_redraw = 1; return; }
-
-    if (rect_contains(b_cal, ev->x, ev->y)) {
-        if (g_mode == 0) {
-            read_gsensor();
-            g_cal_x = g_ax; g_cal_y = g_ay; g_cal_z = g_az;
-            g_has_cal = 1;
-            sound_fx_play(SFX_DING);
-        } else {
-            g_shake_kind = (g_shake_kind + 1) % 3;
+    if (rect_contains(t0, ev->x, ev->y)) {
+        if (g_mode != 0) {
+            if (!game_island_consume_play(st)) return;
+            g_mode = 0;
+        }
+        st->need_redraw = 1;
+        return;
+    }
+    if (rect_contains(t1, ev->x, ev->y)) {
+        if (g_mode != 1) {
+            if (!game_island_consume_play(st)) return;
+            g_mode = 1;
         }
         st->need_redraw = 1;
         return;
     }
 
-    if (rect_contains(b_flip, ev->x, ev->y)) {
-        if (g_mode == 0) {
-            g_dir_preset = (g_dir_preset + 1) & 3;
-            g_vx = 0.0f; g_vy = 0.0f;
-        } else {
-            g_shake_kind = (g_shake_kind + 1) % 3;
-        }
+    if (g_mode == 0 && rect_contains(b_cal, ev->x, ev->y)) {
+        read_gsensor();
+        g_cal_x = g_ax; g_cal_y = g_ay; g_cal_z = g_az;
+        g_has_cal = 1;
+        sound_fx_play(SFX_DING);
+        st->need_redraw = 1;
+        return;
+    }
+
+    if (g_mode == 0 && rect_contains(b_flip, ev->x, ev->y)) {
+        g_dir_preset = (g_dir_preset + 1) & 3;
+        g_vx = 0.0f; g_vy = 0.0f;
         st->need_redraw = 1;
         return;
     }
 
     if (rect_contains(b_act, ev->x, ev->y)) {
         if (g_mode == 0) {
+            if (!game_island_consume_play(st)) return;
             reset_maze(g_won ? g_level + 1 : g_level);
         } else {
             trigger_shake(st->now_ms);
@@ -233,8 +242,13 @@ void motion_tick(AppState *st) {
         if (fabsf(ax_f) < 0.015f) ax_f = 0.0f;
         if (fabsf(ay_f) < 0.015f) ay_f = 0.0f;
 
+        float old_bx = g_bx, old_by = g_by;
+        float old_vx = g_vx, old_vy = g_vy;
+
         g_vx = g_vx * 0.85f + ax_f * 0.15f;
         g_vy = g_vy * 0.85f + ay_f * 0.15f;
+        if (fabsf(g_vx) < 0.002f) g_vx = 0.0f;
+        if (fabsf(g_vy) < 0.002f) g_vy = 0.0f;
         if (g_vx > 0.22f) g_vx = 0.22f;
         if (g_vx < -0.22f) g_vx = -0.22f;
         if (g_vy > 0.22f) g_vy = 0.22f;
@@ -246,11 +260,15 @@ void motion_tick(AppState *st) {
         float ny = g_by + g_vy;
         if (!hits_wall(g_bx, ny, rad)) g_by = ny; else g_vy = 0.0f;
 
-        if (g_mazes[g_level][(int)g_by][(int)g_bx] == 2) {
+        int mr = (int)g_by, mc = (int)g_bx;
+        if (mr >= 0 && mr < MH && mc >= 0 && mc < MW && g_mazes[g_level][mr][mc] == 2) {
             g_won = 1;
             sound_fx_play(SFX_DING);
         }
-        st->need_redraw = 1;
+        if (g_won || fabsf(g_bx - old_bx) > 0.002f || fabsf(g_by - old_by) > 0.002f ||
+            fabsf(g_vx - old_vx) > 0.01f || fabsf(g_vy - old_vy) > 0.01f) {
+            st->need_redraw = 1;
+        }
     } else {
         int delta = abs(g_ax - g_prev_ax) + abs(g_ay - g_prev_ay) + abs(g_az - g_prev_az);
         g_prev_ax = g_ax; g_prev_ay = g_ay; g_prev_az = g_az;
@@ -268,9 +286,9 @@ void motion_tick(AppState *st) {
 }
 
 static void draw_dice_face(int cx, int cy, int sz, int val) {
-    gfx_fill_round_rect(cx - sz / 2, cy - sz / 2, sz, sz, 18, COL_TEXT);
-    gfx_stroke_round_rect(cx - sz / 2, cy - sz / 2, sz, sz, 18, 2, COL_CARD_BORDER);
-    uint16_t pip = (val == 1 || val == 4) ? COL_ROSE : UI->ink;
+    gfx_fill_round_rect(cx - sz / 2, cy - sz / 2, sz, sz, 18, rgb565(255, 255, 255));
+    gfx_stroke_round_rect(cx - sz / 2, cy - sz / 2, sz, sz, 18, 2, UI->line_strong);
+    uint16_t pip = (val == 1 || val == 4) ? COL_ROSE : rgb565(28, 36, 48);
     int d = sz / 4;
     int r = 10;
     if (val == 1 || val == 3 || val == 5) gfx_fill_circle(cx, cy, val == 1 ? 14 : r, pip);
@@ -298,8 +316,10 @@ void motion_render(AppState *st) {
     const char *mtabs[2] = {"重力迷宫", "摇一摇"};
     ui_segmented((Rect){t0.x, t0.y, t1.x + t1.w - t0.x, t0.h}, mtabs, 2, g_mode, 17);
 
-    ui_btn(b_cal, g_mode == 0 ? "校准零点" : "切换", UI_BTN_GHOST, 0, 16);
-    ui_btn(b_flip, g_mode == 0 ? "反转方向" : "换玩法", UI_BTN_GHOST, 0, 16);
+    if (g_mode == 0) {
+        ui_btn(b_cal, "校准零点", UI_BTN_GHOST, 0, 16);
+        ui_btn(b_flip, "反转方向", UI_BTN_GHOST, 0, 16);
+    }
     ui_btn(b_act, g_mode == 0 ? (g_won ? "下一关" : "重玩") : "摇一摇", UI_BTN_PRIMARY, 0, 17);
 
     gfx_fill_round_rect(arena.x, arena.y, arena.w, arena.h, 16, UI->surface_alt);
@@ -319,7 +339,7 @@ void motion_render(AppState *st) {
                     gfx_fill_round_rect(rx + 1, ry + 1, cell - 2, cell - 2, 4, UI->surface);
                 } else if (v == 2) {
                     gfx_fill_round_rect(rx + 2, ry + 2, cell - 4, cell - 4, 8, COL_EMERALD);
-                    gfx_draw_text_centered((Rect){rx, ry, cell, cell}, "终", 16, COL_TEXT);
+                    gfx_draw_text_centered((Rect){rx, ry, cell, cell}, "终", 16, rgb565(255, 255, 255));
                 }
             }
         }
@@ -341,9 +361,9 @@ void motion_render(AppState *st) {
         gfx_draw_text(arena.x + 20, arena.y + arena.h - 30, ginfo, 17, COL_MUTED);
 
         if (g_won) {
-            Rect wb = {arena.x + arena.w / 2 - 160, arena.y + arena.h / 2 - 38, 320, 76};
+            Rect wb = {arena.x + arena.w / 2 - 190, arena.y + arena.h / 2 - 38, 380, 76};
             gfx_fill_round_rect(wb.x, wb.y, wb.w, wb.h, 14, COL_EMERALD);
-            gfx_draw_text_centered(wb, "通关成功！点击右上角下一关", 21, COL_TEXT);
+            gfx_draw_text_centered(wb, "通关成功！点右上角下一关", 20, rgb565(255, 255, 255));
         }
     } else {
         int sub_y = arena.y + 16;

@@ -4,8 +4,6 @@
   "llm_api_key": "",
   "llm_model": "deepseek-chat",
   "system_prompt": "你是智伴桌面机器人小智，一个聪明、热情、风趣的 AI 伙伴。回答要口语化、简洁清晰，控制在 2 到 4 句话内，不要使用 Markdown 符号、星号或列表编号，适合直接语音朗读。遇到时效性问题（如新闻、天气、最新数据、价格）主动调用 web_search 工具。",
-  "elder_persona": false,
-  "elder_tts_rate": 155,
   "enable_web_search": true,
   "search_api_key": "",
   "asr_provider": "siliconflow",

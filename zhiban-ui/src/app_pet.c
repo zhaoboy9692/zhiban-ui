@@ -59,9 +59,12 @@ static uint64_t g_reset_confirm_until = 0;
 
 /* 桌面悬浮宠物状态 */
 static int g_float_x = 748;
-static int g_float_y = 210;
+static int g_float_y = 176;
 static int g_float_dragging = 0;
 static int g_float_moved = 0;
+static int g_float_suppress_tap = 0;
+static uint64_t g_float_up_ms = 0;
+static uint64_t g_float_last_anim_ms = 0;
 static int g_float_down_x = 0, g_float_down_y = 0;
 static int g_float_off_x = 0, g_float_off_y = 0;
 static char g_float_bubble[64] = "";
@@ -519,20 +522,8 @@ void pet_handle_event(AppState *st, const TouchEvent *ev) {
         return;
     }
     if (g_modal == 2) {
-        /* 成长档案卡片 + 2秒二次确认重置等级按钮 */
-        Rect b_reset = {166, 366, 224, 54};
-        Rect b_close = {410, 366, 224, 54};
-        if (rect_contains(b_reset, ev->x, ev->y)) {
-            if (g_reset_confirm_until > 0 && st->now_ms < g_reset_confirm_until) {
-                pet_reset_all();
-                g_modal = 0;
-                set_bubble(st, "已重置为 Lv.1！重新出发啦~", 2600);
-            } else {
-                g_reset_confirm_until = st->now_ms + 2000ULL;
-            }
-            st->need_redraw = 1;
-            return;
-        }
+        /* 成长档案卡片（重置宠物等级统一收口至「设置 -> 家长与电源」经算术锁保护） */
+        Rect b_close = {280, 366, 240, 54};
         if (rect_contains(b_close, ev->x, ev->y) ||
             !rect_contains((Rect){100, 48, 600, 388}, ev->x, ev->y)) {
             g_reset_confirm_until = 0;
@@ -555,7 +546,8 @@ void pet_handle_event(AppState *st, const TouchEvent *ev) {
                     char tip[64];
                     snprintf(tip, sizeof(tip), "换上【%s】，帅不帅？", dress_name(i));
                     set_bubble(st, tip, 2400);
-                    pet_say("新衣服真好看，汪汪！", "dress_ok");
+                    pet_say(g_pet.species ? "新装扮真好看，嘿嘿！" : "新衣服真好看，汪汪！",
+                            g_pet.species ? "panda_dress_ok" : "dress_ok");
                     g_modal = 0;
                 } else if (g_pet.stars >= 20) {
                     g_pet.stars -= 20;
@@ -733,12 +725,12 @@ void pet_handle_event(AppState *st, const TouchEvent *ev) {
     } else if (rect_contains(bottom[1], ev->x, ev->y)) {
         pet_roll_day();
         if (g_pet.species == 1) g_pet.panda_scene = 2;
-        g_bubble_fx_until = st->now_ms + 2200;
         if (g_pet.clean >= 98) {
             set_bubble(st, "已经香喷喷啦，不用再洗喽！", 2400);
             if (g_modal == 0) pet_say("已经香喷喷啦，不用再洗喽！", "clean_ok");
             return;
         }
+        g_bubble_fx_until = st->now_ms + 2200;
         g_pet.bath_cnt++;
         g_pet.clean += 24; g_pet.mood += 8;
         if (g_pet.today_exp_acts < 15) {
@@ -881,15 +873,12 @@ static void render_archive_modal(const AppState *st, const KidTheme *kt) {
     for (int i = 0; i < 5; i++) if (g_pet.dress_unlocked & (1 << i)) un_cnt++;
     char db[64];
     snprintf(db, sizeof(db), "已解锁装扮: %d / 5   当前穿戴: %s", un_cnt, dress_name(g_pet.dress));
-    gfx_draw_text_centered((Rect){panel.x, panel.y + 292, panel.w, 28}, db, 17, kt->sub_ink);
+    gfx_draw_text_centered((Rect){panel.x, panel.y + 286, panel.w, 28}, db, 17, kt->sub_ink);
+    gfx_draw_text_centered((Rect){panel.x + 24, panel.y + 322, panel.w - 48, 28},
+                           "如需重置宠物等级，请家长前往「设置 -> 家长与电源」", 14, kt->sub_ink);
 
-    int confirming = (g_reset_confirm_until > 0 && st && st->now_ms < g_reset_confirm_until);
-    Rect b_reset = {166, 366, 224, 54};
-    gfx_fill_round_rect(b_reset.x, b_reset.y, b_reset.w, b_reset.h, 27,
-                        confirming ? rgb565(228, 56, 68) : rgb565(255, 132, 82));
-    gfx_draw_text_centered(b_reset, confirming ? "确认重置？再点一次" : "重置等级", 19, rgb565(255, 255, 255));
-
-    Rect b_close = {410, 366, 224, 54};
+    (void)st;
+    Rect b_close = {280, 366, 240, 54};
     gfx_fill_round_rect(b_close.x, b_close.y, b_close.w, b_close.h, 27, kt->accent);
     gfx_draw_text_centered(b_close, "知道了", 21, rgb565(255, 255, 255));
 }
@@ -901,7 +890,7 @@ static void render_wardrobe_modal(const KidTheme *kt) {
     gfx_stroke_round_rect(panel.x, panel.y, panel.w, panel.h, 28, 3, kt->accent);
 
     char title[64];
-    snprintf(title, sizeof(title), "奶糖犬装扮衣橱  (星星币: %d)", g_pet.stars);
+    snprintf(title, sizeof(title), "%s装扮衣橱  (星星币: %d)", pet_get_name(), g_pet.stars);
     gfx_draw_text_centered((Rect){panel.x, panel.y + 18, panel.w, 40}, title, 24, kt->title_ink);
 
     for (int i = 0; i < 5; i++) {
@@ -944,10 +933,10 @@ static void render_picker_modal(const AppState *st, const KidTheme *kt) {
         "蓝色 · 奶糖犬", "粉色 · 奶糖犬", "蓝色 · 大熊猫", "粉色 · 大熊猫"
     };
     static const char *subs[4] = {
-        "天蓝小飞机房 · 飞行员奶糖犬",
-        "梦幻公主房 · 皇冠奶糖犬",
-        "竹林/秋千/泳池 · 酷萌大熊猫",
-        "竹林/秋千/泳池 · 粉甜大熊猫"
+        "蓝天飞机房 · 飞行奶糖",
+        "梦幻公主房 · 皇冠奶糖",
+        "竹林秋千泳池 · 酷熊猫",
+        "竹林秋千泳池 · 甜熊猫"
     };
     static const uint16_t bgs[4] = {
         rgb565(224, 244, 254), rgb565(255, 232, 242),
@@ -972,7 +961,9 @@ static void render_picker_modal(const AppState *st, const KidTheme *kt) {
             gfx_fill_circle(cr.x + 48, cr.y + 55, 26, borders[i]);
         }
         gfx_draw_text_bold(cr.x + 92, cr.y + 26, titles[i], 21, kt->title_ink);
+        gfx_set_clip(cr.x + 90, cr.y + 58, cr.w - 98, 32);
         gfx_draw_text(cr.x + 92, cr.y + 62, subs[i], 12, kt->sub_ink);
+        gfx_reset_clip();
         if (active) {
             Rect badge = {cr.x + cr.w - 78, cr.y + 8, 68, 22};
             gfx_fill_round_rect(badge.x, badge.y, badge.w, badge.h, 11, borders[i]);
@@ -1006,13 +997,13 @@ void pet_render(AppState *st) {
 
     /* 顶栏 6 枚清爽胶囊 */
     gfx_fill_round_rect(b_back.x, b_back.y, b_back.w, b_back.h, 22, kt->back_btn);
-    gfx_draw_text_centered(b_back, "‹ 返回", 18, rgb565(255, 255, 255));
+    gfx_draw_text_centered(b_back, "< 返回", 18, rgb565(255, 255, 255));
 
     Rect lv_pill = {116, 10, 180, 44};
     gfx_fill_round_rect_alpha(lv_pill.x, lv_pill.y, lv_pill.w, lv_pill.h, 22, rgb565(255, 255, 255), 234);
     gfx_stroke_round_rect(lv_pill.x, lv_pill.y, lv_pill.w, lv_pill.h, 22, 1, kt->card_border);
     char lv_s[40];
-    snprintf(lv_s, sizeof(lv_s), "%s Lv.%d ›", pet_get_name(), g_pet.level);
+    snprintf(lv_s, sizeof(lv_s), "%s Lv.%d >", pet_get_name(), g_pet.level);
     gfx_draw_text_centered(lv_pill, lv_s, 18, kt->title_ink);
 
     gfx_fill_round_rect(b_voice.x, b_voice.y, b_voice.w, b_voice.h, 22, kt->voice_btn);
@@ -1025,6 +1016,7 @@ void pet_render(AppState *st) {
     gfx_draw_text_centered(st_pill, st_s, 18, kt->star_fg);
 
     gfx_fill_round_rect_alpha(b_sound.x, b_sound.y, b_sound.w, b_sound.h, 22, rgb565(255, 255, 255), 234);
+    gfx_stroke_round_rect(b_sound.x, b_sound.y, b_sound.w, b_sound.h, 22, 1, kt->card_border);
     gfx_draw_text_centered(b_sound, g_pet.sound_on ? "有声" : "静音", 18, kt->title_ink);
 
     gfx_fill_round_rect(b_archive.x, b_archive.y, b_archive.w, b_archive.h, 22, kt->accent2);
@@ -1134,6 +1126,26 @@ static void float_bubble_rect(int cx, int cy, const char *msg, Rect *out) {
     *out = (Rect){bx, by, bw, bh};
 }
 
+void pet_float_tick(AppState *st) {
+    if (!st || !st->float_pet_on || st->screen == SCREEN_PET || st->is_sleeping) return;
+    int need = 0;
+    if (g_float_bubble_until > 0 && st->now_ms >= g_float_bubble_until) {
+        g_float_bubble_until = 0;
+        g_float_bubble[0] = '\0';
+        need = 1;
+    }
+    if (g_float_heart_until > 0) {
+        if (st->now_ms >= g_float_heart_until) {
+            g_float_heart_until = 0;
+            need = 1;
+        } else if (st->now_ms - g_float_last_anim_ms >= 80ULL) {
+            g_float_last_anim_ms = st->now_ms;
+            need = 1;
+        }
+    }
+    if (need) st->need_redraw = 1;
+}
+
 void pet_float_draw(AppState *st) {
     if (!st || !st->float_pet_on || st->screen == SCREEN_PET || st->is_sleeping) return;
     pet_load();
@@ -1190,6 +1202,7 @@ int pet_float_handle_touch(AppState *st, const TouchEvent *ev) {
         if (hit_pet) {
             g_float_dragging = 1;
             g_float_moved = 0;
+            g_float_suppress_tap = 0;
             g_float_down_x = ev->x;
             g_float_down_y = ev->y;
             g_float_off_x = g_float_x - ev->x;
@@ -1219,10 +1232,28 @@ int pet_float_handle_touch(AppState *st, const TouchEvent *ev) {
 
     if (ev->type == TOUCH_UP && g_float_dragging) {
         g_float_dragging = 0;
+        g_float_suppress_tap = g_float_moved;
+        g_float_up_ms = st->now_ms;
+        g_float_moved = 0;
         return 1;
     }
 
+    if (ev->type == TOUCH_SWIPE_LEFT || ev->type == TOUCH_SWIPE_RIGHT ||
+        ev->type == TOUCH_SWIPE_UP || ev->type == TOUCH_SWIPE_DOWN) {
+        if (g_float_suppress_tap && st->now_ms - g_float_up_ms < 250ULL) {
+            g_float_suppress_tap = 0;
+            return 1;
+        }
+        g_float_suppress_tap = 0;
+        return 0;
+    }
+
     if (ev->type == TOUCH_TAP) {
+        if (g_float_suppress_tap && st->now_ms - g_float_up_ms < 250ULL) {
+            g_float_suppress_tap = 0;
+            return 1;
+        }
+        g_float_suppress_tap = 0;
         if (hit_bub) {
             g_float_bubble_until = 0;
             st->screen = SCREEN_PET;
@@ -1230,10 +1261,6 @@ int pet_float_handle_touch(AppState *st, const TouchEvent *ev) {
             return 1;
         }
         if (hit_pet) {
-            if (g_float_moved) {
-                g_float_moved = 0;
-                return 1;
-            }
             if (g_float_bubble_until > 0 && st->now_ms < g_float_bubble_until) {
                 g_float_bubble_until = 0;
                 st->screen = SCREEN_PET;

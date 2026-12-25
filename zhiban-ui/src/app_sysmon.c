@@ -86,8 +86,10 @@ static void sample_local_hw(void) {
     f = fopen("/proc/meminfo", "r");
     if (f) {
         long tot = 0, avail = 0, mfree = 0, buf = 0, cache = 0;
-        char k[64]; long v = 0;
-        while (fscanf(f, "%63s %ld %*[^\n]\n", k, &v) == 2) {
+        char line[128], k[64];
+        long v = 0;
+        while (fgets(line, sizeof(line), f)) {
+            if (sscanf(line, "%63s %ld", k, &v) != 2) continue;
             if (strcmp(k, "MemTotal:") == 0) tot = v;
             else if (strcmp(k, "MemFree:") == 0) mfree = v;
             else if (strcmp(k, "Buffers:") == 0) buf = v;
@@ -128,11 +130,11 @@ void sysmon_shutdown(void) {
 }
 
 void sysmon_bg_tick(AppState *st) {
-    (void)st;
     if (g_udp_fd < 0) return;
     char buf[512];
     ssize_t n;
-    while ((n = recvfrom(g_udp_fd, buf, sizeof(buf) - 1, 0, NULL, NULL)) > 0) {
+    int budget = 16;
+    while (budget-- > 0 && (n = recvfrom(g_udp_fd, buf, sizeof(buf) - 1, 0, NULL, NULL)) > 0) {
         buf[n] = '\0';
         parse_jstr(buf, "host", g_pc_host, sizeof(g_pc_host));
         g_pc_cpu = parse_jint(buf, "cpu", g_pc_cpu);
@@ -142,7 +144,7 @@ void sysmon_bg_tick(AppState *st) {
         parse_jstr(buf, "song", g_pc_song, sizeof(g_pc_song));
         g_pc_packets++;
         if (g_mode == 0) push_hist(g_pc_cpu);
-        if (st->screen == SCREEN_SYSMON) st->need_redraw = 1;
+        if (st && st->screen == SCREEN_SYSMON) st->need_redraw = 1;
     }
 }
 
@@ -190,7 +192,9 @@ void sysmon_render(AppState *st) {
     } else {
         snprintf(hdr, sizeof(hdr), "智伴 1X · IP: %s", st->ip_addr[0] ? st->ip_addr : "--");
     }
+    gfx_set_clip(436, y + 6, w - 456, 36);
     gfx_draw_text(440, y + 15, hdr, 13, UI->muted);
+    gfx_reset_clip();
 
     int cw = (w - 40 - 28) / 3;
     int cy = y + 64;
@@ -230,5 +234,7 @@ void sysmon_render(AppState *st) {
     } else {
         snprintf(foot, sizeof(foot), "本机 UDP 副屏端口 :9001 已开启监听");
     }
+    gfx_set_clip(24, h - 34, w - 48, 28);
     gfx_draw_text(26, h - 30, foot, 13, UI->muted);
+    gfx_reset_clip();
 }

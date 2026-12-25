@@ -55,6 +55,8 @@ static char g_target_ssid[WIFI_SSID_MAX] = {0};
 static int g_target_wpa = 1;
 static char g_psk_buf[WIFI_PSK_MAX] = {0};
 static int g_psk_len = 0;
+static char g_kbd_err[64] = {0};
+static ScreenId g_return_screen = SCREEN_HOME;
 
 static int hex_val(char c) {
     if (c >= '0' && c <= '9') return c - '0';
@@ -294,7 +296,20 @@ static void *scan_worker(void *arg) {
     (void)system(WIFI_PATH_PREFIX "wpa_cli -i wlan0 scan >/dev/null 2>&1");
     sleep(2);
 
-    WifiNet raw[128];
+    WifiNet *raw = (WifiNet *)calloc(128, sizeof(WifiNet));
+    WifiNet *dedup = (WifiNet *)calloc(WIFI_MAX_NETS, sizeof(WifiNet));
+    if (!raw || !dedup) {
+        free(raw);
+        free(dedup);
+        pthread_mutex_lock(&g_mu);
+        g_scanning = 0;
+        snprintf(g_status_msg, sizeof(g_status_msg), "内存不足，扫描失败");
+        g_status_kind = 2;
+        g_dirty = 1;
+        pthread_mutex_unlock(&g_mu);
+        return NULL;
+    }
+
     int raw_count = 0;
     FILE *fp = popen(WIFI_PATH_PREFIX "wpa_cli -i wlan0 scan_results 2>/dev/null", "r");
     if (fp) {
@@ -336,7 +351,6 @@ static void *scan_worker(void *arg) {
         qsort(raw, (size_t)raw_count, sizeof(WifiNet), cmp_wifi_desc);
     }
 
-    WifiNet dedup[WIFI_MAX_NETS];
     int dedup_count = 0;
     for (int i = 0; i < raw_count && dedup_count < WIFI_MAX_NETS; i++) {
         int dup = 0;
@@ -368,6 +382,8 @@ static void *scan_worker(void *arg) {
     g_scanning = 0;
     g_dirty = 1;
     pthread_mutex_unlock(&g_mu);
+    free(raw);
+    free(dedup);
     return NULL;
 }
 
@@ -403,8 +419,7 @@ static void *connect_worker(void *arg) {
     char cmd[1024];
     char nid[32] = {0};
 
-    save_prewifi_conf(ca->ssid, ca->is_wpa ? ca->psk : "");
-    set_status("正在连接并保存...", 3);
+    set_status("正在连接 Wi-Fi...", 3);
 
     FILE *fp = popen(WIFI_PATH_PREFIX "wpa_cli -i wlan0 add_network 2>/dev/null", "r");
     if (fp) {
@@ -480,6 +495,8 @@ static void *connect_worker(void *arg) {
     }
 
     if (connected) {
+        /* 仅在 COMPLETED 校验通过后才持久化 prewifi.conf，防止错密码覆盖可用配置 */
+        save_prewifi_conf(ca->ssid, ca->is_wpa ? ca->psk : "");
         set_status("已关联，正在获取 IP...", 3);
         (void)system(WIFI_PATH_PREFIX "udhcpc -i wlan0 -n -q -s /etc/udhcpc.script >/dev/null 2>&1");
         int comp = 0;
@@ -502,6 +519,10 @@ static void *connect_worker(void *arg) {
         g_connecting = 0;
         g_dirty = 1;
         pthread_mutex_unlock(&g_mu);
+
+        /* 连网成功后立即补做时间同步与天气刷新 */
+        app_sync_time_async();
+        weather_refresh_if_needed();
     } else {
         snprintf(cmd, sizeof(cmd),
                  WIFI_PATH_PREFIX "wpa_cli -i wlan0 remove_network %s >/dev/null 2>&1", nid);
@@ -574,6 +595,8 @@ void wifi_app_init(void) {
 
 void wifi_app_on_enter(AppState *st) {
     g_kbd_open = 0;
+    g_kbd_err[0] = '\0';
+    g_return_screen = (st && st->screen == SCREEN_SETTINGS) ? SCREEN_SETTINGS : SCREEN_HOME;
     if (st && st->ip_addr[0]) {
         pthread_mutex_lock(&g_mu);
         if (g_cur_ip[0] == '\0') {
@@ -736,7 +759,17 @@ static void render_kbd_modal(const AppState *st) {
 
     char title[128];
     snprintf(title, sizeof(title), "连接: %s", g_target_ssid);
+    gfx_set_clip(32, 18, g_kbd_err[0] ? 440 : 720, 38);
     gfx_draw_text_bold(32, 24, title, 21, kt->title_ink);
+    gfx_reset_clip();
+    if (g_kbd_err[0]) {
+        int ew = gfx_measure_text(g_kbd_err, 16);
+        int ex = modal.x + modal.w - ew - 20;
+        if (ex < 476) ex = 476;
+        gfx_set_clip(476, 18, modal.x + modal.w - 492, 38);
+        gfx_draw_text_bold(ex, 26, g_kbd_err, 16, rgb565(222, 62, 68));
+        gfx_reset_clip();
+    }
 
     /* 密码输入框 */
     Rect input_r = {32, 62, 532, 48};
@@ -818,7 +851,7 @@ void wifi_app_render(AppState *st) {
 
     Rect b_back = {16, 11, 108, 44};
     gfx_fill_round_rect(b_back.x, b_back.y, b_back.w, b_back.h, 22, kt->back_btn);
-    gfx_draw_text_centered(b_back, "‹ 返回", 20, rgb565(255, 255, 255));
+    gfx_draw_text_centered(b_back, "< 返回", 20, rgb565(255, 255, 255));
 
     int t_ic_x = 312;
     if (assets_draw_icon("ic_wifi.png", t_ic_x, 17, 32, 32) != 0) {
@@ -872,22 +905,27 @@ void wifi_app_render(AppState *st) {
     Rect status_r, rows[WIFI_PER_PAGE], btn_prev, btn_page, btn_next, btn_scan;
     get_list_rects(&status_r, rows, &btn_prev, &btn_page, &btn_next, &btn_scan);
 
-    /* 顶部状态胶囊条 */
+    /* 顶部状态胶囊条：左右独立 clip 防重叠 */
     gfx_fill_round_rect(status_r.x, status_r.y, status_r.w, status_r.h, 21, rgb565(255, 255, 255));
     gfx_stroke_round_rect(status_r.x, status_r.y, status_r.w, status_r.h, 21, 1, kt->card_border);
     char cur_line[160];
-    snprintf(cur_line, sizeof(cur_line), "当前: %s   IP: %s   (仅支持 2.4G Wi-Fi)",
+    snprintf(cur_line, sizeof(cur_line), "当前:%s  IP:%s (2.4G)",
              cur_ssid[0] ? cur_ssid : "未连接",
              cur_ip[0] ? cur_ip : "无");
-    gfx_draw_text(status_r.x + 18, status_r.y + 12, cur_line, 14, kt->title_ink);
+    gfx_set_clip(status_r.x + 14, status_r.y + 2, 446, status_r.h - 4);
+    gfx_draw_text(status_r.x + 16, status_r.y + 12, cur_line, 14, kt->title_ink);
+    gfx_reset_clip();
 
     uint16_t scol = kt->sub_ink;
     if (status_kind == 1) scol = kt->confirm;
     else if (status_kind == 2) scol = rgb565(222, 68, 86);
     else if (status_kind == 3) scol = kt->accent;
+    int max_sw = status_r.w - 480;
     int sw = gfx_measure_text(status_msg, 14);
-    if (sw > 260) sw = 260;
-    gfx_draw_text(status_r.x + status_r.w - sw - 18, status_r.y + 13, status_msg, 14, scol);
+    int sx = status_r.x + status_r.w - (sw > max_sw ? max_sw : sw) - 16;
+    gfx_set_clip(status_r.x + 464, status_r.y + 2, max_sw + 4, status_r.h - 4);
+    gfx_draw_text(sx, status_r.y + 12, status_msg, 14, scol);
+    gfx_reset_clip();
 
     int total_pages = (count > 0) ? ((count + WIFI_PER_PAGE - 1) / WIFI_PER_PAGE) : 1;
     if (g_page >= total_pages) g_page = total_pages - 1;
@@ -925,15 +963,15 @@ void wifi_app_render(AppState *st) {
                                   is_cur ? kt->confirm : kt->card_border);
 
             draw_signal_bars(r.x + 20, r.y + 18, n->signal, is_cur, kt);
+            int ssid_clip_w = is_cur ? (r.w - 352) : (r.w - 270);
+            gfx_set_clip(r.x + 56, r.y + 4, ssid_clip_w, r.h - 8);
             gfx_draw_text_bold(r.x + 58, r.y + 16, n->ssid, 21, kt->title_ink);
+            gfx_reset_clip();
 
             if (is_cur) {
-                int sx = r.x + 68 + gfx_measure_text(n->ssid, 21);
-                if (sx < r.x + r.w - 260) {
-                    Rect badge = {sx, r.y + 16, 74, 26};
-                    gfx_fill_round_rect(badge.x, badge.y, badge.w, badge.h, 13, kt->confirm);
-                    gfx_draw_text_centered(badge, "已连接", 13, rgb565(255, 255, 255));
-                }
+                Rect badge = {r.x + r.w - 286, r.y + 16, 74, 26};
+                gfx_fill_round_rect(badge.x, badge.y, badge.w, badge.h, 13, kt->confirm);
+                gfx_draw_text_centered(badge, "已连接", 13, rgb565(255, 255, 255));
             }
 
             const char *enc = n->is_wpa ? "加密" : "开放";
@@ -960,7 +998,7 @@ void wifi_app_render(AppState *st) {
     gfx_fill_round_rect(btn_prev.x, btn_prev.y, btn_prev.w, btn_prev.h, 28,
                         has_prev ? rgb565(255, 255, 255) : rgb565(238, 242, 245));
     gfx_stroke_round_rect(btn_prev.x, btn_prev.y, btn_prev.w, btn_prev.h, 28, 1, kt->card_border);
-    gfx_draw_text_centered(btn_prev, "‹ 上一页", 18, has_prev ? kt->title_ink : kt->sub_ink);
+    gfx_draw_text_centered(btn_prev, "< 上一页", 18, has_prev ? kt->title_ink : kt->sub_ink);
 
     char pg_s[48];
     snprintf(pg_s, sizeof(pg_s), "第 %d / %d 页", g_page + 1, total_pages);
@@ -970,7 +1008,7 @@ void wifi_app_render(AppState *st) {
     gfx_fill_round_rect(btn_next.x, btn_next.y, btn_next.w, btn_next.h, 28,
                         has_next ? rgb565(255, 255, 255) : rgb565(238, 242, 245));
     gfx_stroke_round_rect(btn_next.x, btn_next.y, btn_next.w, btn_next.h, 28, 1, kt->card_border);
-    gfx_draw_text_centered(btn_next, "下一页 ›", 18, has_next ? kt->title_ink : kt->sub_ink);
+    gfx_draw_text_centered(btn_next, "下一页 >", 18, has_next ? kt->title_ink : kt->sub_ink);
 
     gfx_fill_round_rect(btn_scan.x, btn_scan.y, btn_scan.w, btn_scan.h, 28, kt->accent);
     gfx_draw_text_centered(btn_scan, scanning ? "扫描中..." : "刷新扫描",
@@ -993,6 +1031,7 @@ static void handle_kbd_tap(AppState *st, int x, int y) {
     if (rect_contains(btn_clear, x, y)) {
         g_psk_buf[0] = '\0';
         g_psk_len = 0;
+        g_kbd_err[0] = '\0';
         st->need_redraw = 1;
         return;
     }
@@ -1003,15 +1042,22 @@ static void handle_kbd_tap(AppState *st, int x, int y) {
     }
     if (rect_contains(btn_cancel, x, y)) {
         g_kbd_open = 0;
+        g_kbd_err[0] = '\0';
         st->need_redraw = 1;
         return;
     }
     if (rect_contains(btn_ok, x, y)) {
+        if (g_target_wpa && g_psk_len < 8) {
+            snprintf(g_kbd_err, sizeof(g_kbd_err), "WPA 密码至少需要 8 位");
+            st->need_redraw = 1;
+            return;
+        }
         char ssid_copy[WIFI_SSID_MAX];
         char psk_copy[WIFI_PSK_MAX];
         snprintf(ssid_copy, sizeof(ssid_copy), "%s", g_target_ssid);
         snprintf(psk_copy, sizeof(psk_copy), "%s", g_psk_buf);
         g_kbd_open = 0;
+        g_kbd_err[0] = '\0';
         start_connect_async(ssid_copy, psk_copy, g_target_wpa);
         st->need_redraw = 1;
         return;
@@ -1021,6 +1067,7 @@ static void handle_kbd_tap(AppState *st, int x, int y) {
     int nk = build_kbd_keys(g_kbd_mode, keys, 40);
     for (int i = 0; i < nk; i++) {
         if (rect_contains(keys[i].r, x, y)) {
+            g_kbd_err[0] = '\0';
             if (keys[i].kind == 0 || keys[i].kind == 3) {
                 if (g_psk_len + 1 < WIFI_PSK_MAX) {
                     g_psk_buf[g_psk_len++] = keys[i].ch;
@@ -1074,7 +1121,7 @@ void wifi_app_handle_event(AppState *st, const TouchEvent *ev) {
 
     if (ev->type != TOUCH_TAP) return;
     if (rect_contains((Rect){16, 11, 114, 44}, ev->x, ev->y)) {
-        st->screen = SCREEN_HOME;
+        st->screen = g_return_screen;
         st->need_redraw = 1;
         return;
     }
@@ -1128,6 +1175,7 @@ void wifi_app_handle_event(AppState *st, const TouchEvent *ev) {
                 g_psk_len = 0;
                 g_kbd_mode = 0;
                 g_kbd_show_psk = 1;
+                g_kbd_err[0] = '\0';
                 g_kbd_open = 1;
             }
             st->need_redraw = 1;

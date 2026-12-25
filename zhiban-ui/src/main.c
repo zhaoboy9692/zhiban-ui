@@ -1,6 +1,5 @@
 #include "apps.h"
 #include "assets.h"
-#include "elder_common.h"
 #include "kid_theme.h"
 #include "screensaver.h"
 #include "voice_hud.h"
@@ -101,35 +100,33 @@ void app_load_config(AppState *st) {
     st->float_pet_on = 1;
     st->wallpaper_theme = 0;
     st->home_page = 0;
-    st->elder_mode = 0;
-    st->elder_page = 0;
     st->sleep_timeout_min = 5;
     st->is_sleeping = 0;
     FILE *f = fopen(CONF_PATH, "r");
-    if (!f) return;
-    char line[64];
-    while (fgets(line, sizeof(line), f)) {
-        int val = 0;
-        if (sscanf(line, "rot=%d", &val) == 1) st->rot = val & 3;
-        else if (sscanf(line, "brightness=%d", &val) == 1 && val >= 50 && val <= 900) {
-            st->brightness = val;
-        } else if (sscanf(line, "theme=%d", &val) == 1 && val >= 0 && val <= 3) {
-            st->wallpaper_theme = val;
-        } else if (sscanf(line, "page=%d", &val) == 1 && val >= 0 && val <= 3) {
-            st->home_page = val;
-        } else if (sscanf(line, "elder_mode=%d", &val) == 1) {
-            st->elder_mode = val ? 1 : 0;
-        } else if (sscanf(line, "sleep_min=%d", &val) == 1 && val >= 0 && val <= 60) {
-            st->sleep_timeout_min = val;
-        } else if (sscanf(line, "time_12h=%d", &val) == 1) {
-            st->time_12h = val ? 1 : 0;
-        } else if (sscanf(line, "saver_sec=%d", &val) == 1 && val >= 0 && val <= 3600) {
-            st->saver_timeout_sec = val;
-        } else if (sscanf(line, "kid_theme=%d", &val) == 1) {
-            st->kid_theme = val ? 1 : 0;
+    if (f) {
+        char line[64];
+        while (fgets(line, sizeof(line), f)) {
+            int val = 0;
+            if (sscanf(line, "rot=%d", &val) == 1) st->rot = val & 3;
+            else if (sscanf(line, "brightness=%d", &val) == 1 && val >= 50 && val <= 900) {
+                st->brightness = val;
+            } else if (sscanf(line, "theme=%d", &val) == 1 && val >= 0 && val <= 3) {
+                st->wallpaper_theme = val;
+            } else if (sscanf(line, "page=%d", &val) == 1 && val >= 0 && val <= 3) {
+                st->home_page = val;
+            } else if (sscanf(line, "sleep_min=%d", &val) == 1 && val >= 0 && val <= 60) {
+                st->sleep_timeout_min = val;
+            } else if (sscanf(line, "time_12h=%d", &val) == 1) {
+                st->time_12h = val ? 1 : 0;
+            } else if (sscanf(line, "saver_sec=%d", &val) == 1 && val >= 0 && val <= 3600) {
+                st->saver_timeout_sec = val;
+            } else if (sscanf(line, "kid_theme=%d", &val) == 1) {
+                st->kid_theme = val ? 1 : 0;
+            }
+            /* 未知或历史废弃配置项直接安全忽略，不影响后续行解析 */
         }
+        fclose(f);
     }
-    fclose(f);
     /* 同时读取 /mnt/udisk/settings.conf 中的儿童主题/防沉迷/悬浮宠物配置 */
     FILE *sf = fopen("/mnt/udisk/settings.conf", "r");
     if (sf) {
@@ -158,9 +155,9 @@ void app_load_config(AppState *st) {
 void app_save_config(const AppState *st) {
     FILE *f = fopen(CONF_PATH, "w");
     if (!f) return;
-    fprintf(f, "rot=%d\nbrightness=%d\ntheme=%d\npage=%d\nelder_mode=%d\nsleep_min=%d\ntime_12h=%d\nsaver_sec=%d\nkid_theme=%d\n",
+    fprintf(f, "rot=%d\nbrightness=%d\ntheme=%d\npage=%d\nsleep_min=%d\ntime_12h=%d\nsaver_sec=%d\nkid_theme=%d\n",
             st->rot & 3, st->brightness, st->wallpaper_theme, st->home_page % 4,
-            st->elder_mode ? 1 : 0, st->sleep_timeout_min, st->time_12h ? 1 : 0,
+            st->sleep_timeout_min, st->time_12h ? 1 : 0,
             st->saver_timeout_sec, st->kid_theme ? 1 : 0);
     fclose(f);
     FILE *sf = fopen("/mnt/udisk/settings.conf", "w");
@@ -274,6 +271,20 @@ static int probe_http_date(const char *host, time_t *out_utc) {
 }
 
 static volatile int g_time_syncing = 0;
+static volatile int g_pending_tz = 0; /* 0=none, 1=UTC0, 2=CST-8 (由主线程安全应用 TZ) */
+
+static void app_apply_pending_tz(void) {
+    int tz = g_pending_tz;
+    if (tz == 0) return;
+    g_pending_tz = 0;
+    if (tz == 1) {
+        setenv("TZ", "UTC0", 1);
+        tzset();
+    } else if (tz == 2) {
+        setenv("TZ", "CST-8", 1);
+        tzset();
+    }
+}
 
 const char *app_time_period_zh(int hour) {
     int h = ((hour % 24) + 24) % 24;
@@ -304,20 +315,17 @@ static void *time_sync_worker(void *arg) {
     if (diff_utc < 0) diff_utc = -diff_utc;
 
     if (diff_bj <= 180) {
-        setenv("TZ", "UTC0", 1);
-        tzset();
-        fprintf(stderr, "TIME_SYNC: kernel=BJ TZ=UTC0 ok (diff=%llds)\n", diff_bj);
+        g_pending_tz = 1;
+        fprintf(stderr, "TIME_SYNC: kernel=BJ TZ=UTC0 queued (diff=%llds)\n", diff_bj);
     } else if (diff_utc <= 180) {
-        setenv("TZ", "CST-8", 1);
-        tzset();
-        fprintf(stderr, "TIME_SYNC: kernel=UTC TZ=CST-8 ok (diff=%llds)\n", diff_utc);
+        g_pending_tz = 2;
+        fprintf(stderr, "TIME_SYNC: kernel=UTC TZ=CST-8 queued (diff=%llds)\n", diff_utc);
     } else {
-        setenv("TZ", "UTC0", 1);
-        tzset();
         struct timespec ts;
         ts.tv_sec = t_bj;
         ts.tv_nsec = 0;
         clock_settime(CLOCK_REALTIME, &ts);
+        g_pending_tz = 1;
         fprintf(stderr, "TIME_SYNC: clock_settime -> BJ ok (utc=%lld)\n", (long long)t_utc);
     }
     g_time_syncing = 0;
@@ -424,14 +432,23 @@ static void show_power_banner(const AppState *st, const char *title, const char 
     fb_present();
 }
 
-void app_enter_sleep(AppState *st) {
+static void app_enter_sleep_internal(AppState *st, int keep_music) {
     if (st->is_sleeping) return;
-    fm_pause_if_playing();
-    zen_pause_if_playing();
+    if (!keep_music) {
+        fm_pause_if_playing();
+        zen_pause_if_playing();
+    }
     video_pause_if_playing();
     ebook_tts_stop();
+    english_study_stop_audio();
+    classical_study_stop_audio();
+    storybook_stop_audio();
     voice_hud_trigger_abort();
     st->is_sleeping = 1;
+    if (screensaver_is_active()) {
+        /* 已标记 is_sleeping，screensaver_exit 不会先亮屏造成闪眼 */
+        screensaver_exit(st);
+    }
     gfx_clear(rgb565(0, 0, 0));
     fb_present();
 #ifndef ZB_PREVIEW
@@ -439,13 +456,18 @@ void app_enter_sleep(AppState *st) {
     write_int_file(BACKLIGHT_POWER, 4);
     write_int_file(KEY_BACKLIGHT_PATH, 0);
 #endif
-    fprintf(stderr, "Power: entered sleep (black frame + screen off)\n");
+    fprintf(stderr, "Power: entered sleep (keep_music=%d)\n", keep_music);
+}
+
+void app_enter_sleep(AppState *st) {
+    app_enter_sleep_internal(st, 0);
 }
 
 void app_wake_from_sleep(AppState *st) {
     if (!st->is_sleeping) return;
     st->is_sleeping = 0;
     g_last_activity_ms = st->now_ms;
+    screensaver_notify_activity(st->now_ms);
 #ifndef ZB_PREVIEW
     write_int_file(BACKLIGHT_POWER, 0);
     write_int_file(BACKLIGHT_BRIGHTNESS, st->brightness);
@@ -1233,16 +1255,11 @@ static void render_home(const AppState *st) {
 int g_home_rail = 0;
 
 static void render_home_dispatch(const AppState *st) {
-    if (st->elder_mode) elder_home_render(st);
-    else if (g_home_rail) render_home_rail(st);
+    if (g_home_rail) render_home_rail(st);
     else render_home(st);
 }
 
 static void handle_home_event(AppState *st, const TouchEvent *ev) {
-    if (st->elder_mode) {
-        elder_home_handle_event(st, ev);
-        return;
-    }
     if (ev->type != TOUCH_TAP) return;
 
     Rect tiles[6], r_weather, r_wifi, r_voice;
@@ -1423,13 +1440,7 @@ int main(int argc, char **argv) {
     study_kids_init();
     game_island_init();
     wakeup_init();
-    elder_med_init();
-    elder_family_init();
-    elder_news_init();
-    elder_memoir_init();
-    elder_brain_init();
     web_ctrl_init();
-    elder_record_activity("开机就绪");
 
     uint64_t last_sys_ms = 0;
     uint64_t last_fb_guard_ms = 0;
@@ -1475,9 +1486,8 @@ int main(int argc, char **argv) {
         if (!g_standby && st.is_sleeping) {
             web_ctrl_tick(&st);
             clock_alarm_bg_tick(&st);
-            if (st.elder_mode) elder_med_bg_tick(&st);
             voice_hud_tick(st.now_ms);
-            int wake = (clock_alarm_is_ringing() || (st.elder_mode && elder_med_is_ringing()) || voice_hud_is_active());
+            int wake = (clock_alarm_is_ringing() || voice_hud_is_active());
             for (int i = 0; i < nev && !wake; i++) {
                 if (evs[i].type == TOUCH_DOWN || evs[i].type == TOUCH_TAP ||
                     evs[i].type == TOUCH_KEY_DOWN) {
@@ -1537,20 +1547,20 @@ int main(int argc, char **argv) {
             st.need_redraw = 1;
         }
 
+        app_apply_pending_tz();
         web_ctrl_tick(&st);
         notify_bg_tick(&st);
         sysmon_bg_tick(&st);
         weather_tick(&st);
         clock_alarm_bg_tick(&st);
-        if (st.elder_mode) elder_med_bg_tick(&st);
-        if (st.elder_mode) elder_family_bg_tick(&st);
         if (st.sleep_timeout_min > 0 && !st.is_sleeping && !voice_hud_is_active() &&
-            !clock_alarm_is_ringing() && !(st.elder_mode && elder_med_is_ringing()) && st.screen != SCREEN_VIDEO &&
+            !clock_alarm_is_ringing() && st.screen != SCREEN_VIDEO &&
             !storybook_is_playing()) {
             if (st.now_ms > g_last_activity_ms &&
                 (st.now_ms - g_last_activity_ms) >= (uint64_t)st.sleep_timeout_min * 60000ULL) {
-                if (screensaver_is_active()) screensaver_exit(&st);
-                app_enter_sleep(&st);
+                /* 听歌或听电台时仅熄灭背光与按键灯，不掐断音乐 */
+                int keep_music = (zen_is_playing() || fm_is_playing());
+                app_enter_sleep_internal(&st, keep_music);
                 continue;
             }
         }
@@ -1559,8 +1569,12 @@ int main(int argc, char **argv) {
             if (prev_screen == SCREEN_EBOOK) ebook_tts_stop();
             if (prev_screen == SCREEN_ENGLISH_STUDY) english_study_stop_audio();
             if (prev_screen == SCREEN_CLASSICAL_STUDY) classical_study_stop_audio();
-            if (prev_screen == SCREEN_STORYBOOK) storybook_stop_audio();
+            if (prev_screen == SCREEN_STORYBOOK) storybook_on_leave(&st);
             if (prev_screen == SCREEN_VIDEO) video_pause_if_playing();
+            if (prev_screen == SCREEN_SETTINGS) settings_on_leave();
+            if (prev_screen == SCREEN_GAME_ISLAND) game_island_on_leave();
+            if (prev_screen == SCREEN_TRANSLATE) translate_shutdown();
+            if (prev_screen == SCREEN_PHOTOS) photos_shutdown();
             prev_screen = st.screen;
         }
 
@@ -1571,7 +1585,6 @@ int main(int argc, char **argv) {
         if (voice_hud_tick(st.now_ms)) {
             st.need_redraw = 1;
         }
-        if (st.elder_mode) elder_family_voice_emergency_tick(&st);
         if (voice_hud_is_active() && screensaver_is_active()) {
             screensaver_exit(&st);
         }
@@ -1614,16 +1627,8 @@ int main(int argc, char **argv) {
             if (evs[i].type == TOUCH_DOWN || evs[i].type == TOUCH_UP) {
                 st.need_redraw = 1;
             }
-            if (evs[i].type == TOUCH_TAP) {
-                elder_record_activity("触屏交互");
-            }
 
             if (evs[i].type == TOUCH_KEY_DOWN) {
-                if (st.elder_mode && elder_med_is_ringing()) {
-                    elder_med_handle_overlay(&st, -1, -1);
-                    st.need_redraw = 1;
-                    continue;
-                }
                 if (clock_alarm_is_ringing()) {
                     clock_alarm_handle_overlay(&st, -1, -1);
                     st.need_redraw = 1;
@@ -1670,12 +1675,6 @@ int main(int argc, char **argv) {
                 }
             }
 
-            if (st.elder_mode && elder_med_is_ringing() && evs[i].type == TOUCH_TAP) {
-                elder_med_handle_overlay(&st, evs[i].x, evs[i].y);
-                st.need_redraw = 1;
-                continue;
-            }
-
             if (clock_alarm_is_ringing() && evs[i].type == TOUCH_TAP) {
                 clock_alarm_handle_overlay(&st, evs[i].x, evs[i].y);
                 st.need_redraw = 1;
@@ -1720,11 +1719,6 @@ int main(int argc, char **argv) {
                 case SCREEN_STUDY_MATH:
                 case SCREEN_STUDY_POEM:
                 case SCREEN_STUDY_REPORT: study_kids_handle_event(&st, &evs[i]); break;
-                case SCREEN_ELDER_MED:    elder_med_handle_event(&st, &evs[i]); break;
-                case SCREEN_ELDER_FAMILY: elder_family_handle_event(&st, &evs[i]); break;
-                case SCREEN_ELDER_NEWS:   elder_news_handle_event(&st, &evs[i]); break;
-                case SCREEN_ELDER_MEMOIR: elder_memoir_handle_event(&st, &evs[i]); break;
-                case SCREEN_ELDER_BRAIN:  elder_brain_handle_event(&st, &evs[i]); break;
             }
         }
 
@@ -1747,13 +1741,10 @@ int main(int argc, char **argv) {
             case SCREEN_WIFI:        wifi_app_tick(&st); break;
             case SCREEN_PET:         pet_tick(&st); break;
             case SCREEN_GAME_ISLAND: game_island_tick(&st); break;
-            case SCREEN_ELDER_MED:    elder_med_tick(&st); break;
-            case SCREEN_ELDER_FAMILY: elder_family_tick(&st); break;
-            case SCREEN_ELDER_NEWS:   elder_news_tick(&st); break;
-            case SCREEN_ELDER_MEMOIR: elder_memoir_tick(&st); break;
             default: break;
         }
 
+        pet_float_tick(&st);
         if (screensaver_tick(&st)) {
             st.need_redraw = 1;
         }
@@ -1769,7 +1760,6 @@ int main(int argc, char **argv) {
             if (screensaver_is_active() && !st.is_sleeping) {
                 screensaver_render(&st);
                 clock_alarm_render_overlay(&st);
-                if (st.elder_mode) elder_med_render_overlay(&st);
                 fb_present();
                 st.need_redraw = 0;
                 usleep((useconds_t)loop_ms * 1000);
@@ -1809,18 +1799,12 @@ int main(int argc, char **argv) {
                 case SCREEN_STUDY_MATH:
                 case SCREEN_STUDY_POEM:
                 case SCREEN_STUDY_REPORT: study_kids_render(&st); break;
-                case SCREEN_ELDER_MED:    elder_med_render(&st); break;
-                case SCREEN_ELDER_FAMILY: elder_family_render(&st); break;
-                case SCREEN_ELDER_NEWS:   elder_news_render(&st); break;
-                case SCREEN_ELDER_MEMOIR: elder_memoir_render(&st); break;
-                case SCREEN_ELDER_BRAIN:  elder_brain_render(&st); break;
             }
             pet_float_draw(&st);
             if (voice_hud_is_active()) {
                 voice_hud_render(st.now_ms);
             }
             clock_alarm_render_overlay(&st);
-            if (st.elder_mode) elder_med_render_overlay(&st);
             if (g_vol_osd_until_ms > 0) {
                 if (st.now_ms < g_vol_osd_until_ms) {
                     int w = gfx_width();
@@ -1855,11 +1839,6 @@ int main(int argc, char **argv) {
     }
 
     web_ctrl_shutdown();
-    elder_brain_shutdown();
-    elder_memoir_shutdown();
-    elder_news_shutdown();
-    elder_family_shutdown();
-    elder_med_shutdown();
     settings_shutdown();
     game_shutdown();
     motion_shutdown();

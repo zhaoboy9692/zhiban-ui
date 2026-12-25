@@ -26,6 +26,21 @@ static char g_ha_url[160] = "";
 static char g_ha_token[256] = "";
 static char g_toast[96] = "本地模拟模式 (可在 /mnt/udisk/smarthome.conf 接入 Home Assistant)";
 static pthread_mutex_t g_hlock = PTHREAD_MUTEX_INITIALIZER;
+static volatile int *g_redraw_ptr = NULL;
+
+static void set_toast(const char *msg) {
+    pthread_mutex_lock(&g_hlock);
+    snprintf(g_toast, sizeof(g_toast), "%s", msg ? msg : "");
+    pthread_mutex_unlock(&g_hlock);
+}
+
+static Rect ac_minus_rect(Rect t) {
+    return (Rect){t.x + 16, t.y + t.h - 56, 76, 46};
+}
+
+static Rect ac_plus_rect(Rect t) {
+    return (Rect){t.x + t.w - 92, t.y + t.h - 56, 76, 46};
+}
 
 static void load_conf(void) {
     FILE *f = fopen("/mnt/udisk/smarthome.conf", "r");
@@ -50,7 +65,9 @@ static void load_conf(void) {
     }
     fclose(f);
     if (g_ha_url[0]) {
-        snprintf(g_toast, sizeof(g_toast), "已配置 HA: %s", g_ha_url);
+        char buf[96];
+        snprintf(buf, sizeof(buf), "已配置 HA: %s", g_ha_url);
+        set_toast(buf);
     }
 }
 
@@ -76,29 +93,19 @@ static void *ha_post_thread(void *arg) {
         snprintf(g_toast, sizeof(g_toast), "HA 请求状态: %d (%s)", code, c->label);
     }
     pthread_mutex_unlock(&g_hlock);
+    if (g_redraw_ptr) *g_redraw_ptr = 1;
     free(c);
     return NULL;
 }
 
-static void trigger_device(int idx) {
-    g_devs[idx].is_on = !g_devs[idx].is_on;
-    if (!g_ha_url[0]) {
-        snprintf(g_toast, sizeof(g_toast), "%s -> %s",
-                 g_devs[idx].name, g_devs[idx].is_on ? "已开启" : "已关闭");
-        return;
-    }
+static void launch_ha_call(const char *domain, const char *svc, const char *body, const char *label) {
+    if (!g_ha_url[0]) return;
     HaCall *c = (HaCall *)malloc(sizeof(HaCall));
     if (!c) return;
-    const char *domain = "switch";
-    if (strncmp(g_devs[idx].entity, "light.", 6) == 0) domain = "light";
-    else if (strncmp(g_devs[idx].entity, "climate.", 8) == 0) domain = "climate";
-    else if (strncmp(g_devs[idx].entity, "cover.", 6) == 0) domain = "cover";
-    else if (strncmp(g_devs[idx].entity, "scene.", 6) == 0) domain = "scene";
-    const char *svc = g_devs[idx].is_on ? "turn_on" : "turn_off";
     snprintf(c->url, sizeof(c->url), "%s/api/services/%s/%s", g_ha_url, domain, svc);
     snprintf(c->token, sizeof(c->token), "%s", g_ha_token);
-    snprintf(c->body, sizeof(c->body), "{\"entity_id\":\"%s\"}", g_devs[idx].entity);
-    snprintf(c->label, sizeof(c->label), "%s", g_devs[idx].name);
+    snprintf(c->body, sizeof(c->body), "%s", body);
+    snprintf(c->label, sizeof(c->label), "%s", label);
 
     pthread_t th;
     pthread_attr_t attr;
@@ -108,10 +115,38 @@ static void trigger_device(int idx) {
     pthread_attr_destroy(&attr);
 }
 
+static void trigger_device(int idx) {
+    g_devs[idx].is_on = !g_devs[idx].is_on;
+    char tb[96];
+    snprintf(tb, sizeof(tb), "%s -> %s",
+             g_devs[idx].name, g_devs[idx].is_on ? "已开启" : "已关闭");
+    set_toast(tb);
+    if (!g_ha_url[0]) return;
+
+    const char *domain = "switch";
+    const char *svc = g_devs[idx].is_on ? "turn_on" : "turn_off";
+    if (strncmp(g_devs[idx].entity, "light.", 6) == 0) {
+        domain = "light";
+    } else if (strncmp(g_devs[idx].entity, "climate.", 8) == 0) {
+        domain = "climate";
+    } else if (strncmp(g_devs[idx].entity, "cover.", 6) == 0) {
+        domain = "cover";
+        svc = g_devs[idx].is_on ? "open_cover" : "close_cover";
+    } else if (strncmp(g_devs[idx].entity, "scene.", 6) == 0) {
+        domain = "scene";
+        if (!g_devs[idx].is_on) return; /* HA scene 无 turn_off 服务 */
+        svc = "turn_on";
+    }
+    char body[160];
+    snprintf(body, sizeof(body), "{\"entity_id\":\"%s\"}", g_devs[idx].entity);
+    launch_ha_call(domain, svc, body, g_devs[idx].name);
+}
+
 void smarthome_init(void) { load_conf(); }
 void smarthome_shutdown(void) {}
 
 void smarthome_handle_event(AppState *st, const TouchEvent *ev) {
+    g_redraw_ptr = &st->need_redraw;
     if (ev->type != TOUCH_TAP) return;
     if (app_handle_topbar_tap(st, ev->x, ev->y, 1)) return;
 
@@ -120,19 +155,25 @@ void smarthome_handle_event(AppState *st, const TouchEvent *ev) {
     int cw = (w - 48 - 28) / 3;
     int ch = (h - top_y - 68) / 2;
 
-    /* Check AC temp buttons inside tile 2 */
+    /* Check AC temp buttons inside tile 2 (与绘制共用 Rect 辅助函数，零错位) */
     Rect ac = {24 + 2 * (cw + 14), top_y, cw, ch};
-    Rect b_minus = {ac.x + 12, ac.y + ac.h - 56, 84, 48};
-    Rect b_plus  = {ac.x + ac.w - 96, ac.y + ac.h - 56, 84, 48};
-    if (rect_contains(b_minus, ev->x, ev->y)) {
-        if (g_ac_temp > 16) g_ac_temp--;
-        snprintf(g_toast, sizeof(g_toast), "客厅空调设定温度: %d°C", g_ac_temp);
-        st->need_redraw = 1;
-        return;
-    }
-    if (rect_contains(b_plus, ev->x, ev->y)) {
-        if (g_ac_temp < 30) g_ac_temp++;
-        snprintf(g_toast, sizeof(g_toast), "客厅空调设定温度: %d°C", g_ac_temp);
+    Rect b_minus = ac_minus_rect(ac);
+    Rect b_plus  = ac_plus_rect(ac);
+    if (rect_contains(b_minus, ev->x, ev->y) || rect_contains(b_plus, ev->x, ev->y)) {
+        if (rect_contains(b_minus, ev->x, ev->y)) {
+            if (g_ac_temp > 16) g_ac_temp--;
+        } else {
+            if (g_ac_temp < 30) g_ac_temp++;
+        }
+        char tb[96];
+        snprintf(tb, sizeof(tb), "客厅空调设定温度: %d°C", g_ac_temp);
+        set_toast(tb);
+        if (g_ha_url[0]) {
+            char body[160];
+            snprintf(body, sizeof(body), "{\"entity_id\":\"%s\",\"temperature\":%d}",
+                     g_devs[2].entity, g_ac_temp);
+            launch_ha_call("climate", "set_temperature", body, "空调调温");
+        }
         st->need_redraw = 1;
         return;
     }
@@ -149,6 +190,7 @@ void smarthome_handle_event(AppState *st, const TouchEvent *ev) {
 }
 
 void smarthome_render(AppState *st) {
+    g_redraw_ptr = &st->need_redraw;
     gfx_clear_wallpaper(st->wallpaper_theme);
     app_draw_topbar(st, "智能家居", 1);
 
@@ -172,8 +214,8 @@ void smarthome_render(AppState *st) {
             char tb[24];
             snprintf(tb, sizeof(tb), "%d°C", g_ac_temp);
             gfx_draw_text_bold(t.x + 24, t.y + 62, tb, 26, on ? UI->ink : UI->muted);
-            Rect bm = {t.x + 16, t.y + t.h - 58, 72, 44};
-            Rect bp = {t.x + t.w - 88, t.y + t.h - 58, 72, 44};
+            Rect bm = ac_minus_rect(t);
+            Rect bp = ac_plus_rect(t);
             ui_btn(bm, "－", UI_BTN_QUIET, 0, 18);
             ui_btn(bp, "＋", UI_BTN_QUIET, 0, 18);
         } else {
@@ -186,5 +228,7 @@ void smarthome_render(AppState *st) {
     pthread_mutex_lock(&g_hlock);
     snprintf(msg, sizeof(msg), "%s", g_toast);
     pthread_mutex_unlock(&g_hlock);
+    gfx_set_clip(24, h - 34, w - 48, 28);
     gfx_draw_text(26, h - 30, msg, 13, UI->muted);
+    gfx_reset_clip();
 }

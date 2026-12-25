@@ -13,7 +13,7 @@
 
 typedef struct {
     char kind[24];    /* 实词/虚词/通假字/词类活用/古今异义/特殊句式/主旨赏析 */
-    char term[48];    /* 考点词条 */
+    char term[64];    /* 考点词条（扩容至 64B 避免《项脊轩志》等长词条截断乱码） */
     char detail[260]; /* 详细解析 */
     char quiz_q[140]; /* 随堂考题 */
     char quiz_a[112]; /* 标准答案 */
@@ -33,6 +33,8 @@ typedef struct {
 
 static ClLesson *g_lessons = NULL;
 static int g_lesson_cnt = 0;
+static int g_cl_cap = 0;
+static int g_cl_loaded = 0;
 static uint8_t *g_mastered = NULL;
 
 static int g_stage = 1;       /* 1=小学 2=初中 3=高中 */
@@ -57,6 +59,8 @@ static int g_kp_show_ans = 0;
 
 /* 考点闯关测验状态 */
 static int g_quiz_scope_lesson = 0; /* 0=本学段综合 1=仅本篇 */
+static int g_q_valid = 0;
+static int g_q_opt_cnt = 0;
 static int g_q_lesson[4], g_q_kp[4];
 static int g_q_ok = 0, g_q_pick = -1;
 static int g_q_streak = 0, g_q_right = 0, g_q_total = 0;
@@ -91,7 +95,7 @@ static void cl_speak(const char *text, int max_bytes) {
     if (!text || !text[0]) return;
     sound_fx_stop();
     /* 截取前 max_bytes 内完整的 UTF-8 字符，避免长篇整段超 TTS 上限 */
-    char clipped[300];
+    char clipped[256];
     const char *p = text, *end = text + strlen(text);
     size_t lim = (size_t)(max_bytes < (int)sizeof(clipped) - 4 ? max_bytes : (int)sizeof(clipped) - 4);
     while (p < end) {
@@ -104,16 +108,27 @@ static void cl_speak(const char *text, int max_bytes) {
     clipped[clen] = '\0';
 
     static const char hex[] = "0123456789ABCDEF";
-    char enc[440], url[580], cache[160];
+    char enc[768], url[900], fb_url[900], cache[160];
     size_t j = 0;
-    for (size_t i = 0; clipped[i] && j + 4 < sizeof(enc); i++) {
-        unsigned char c = (unsigned char)clipped[i];
-        if (isalnum(c) || c == '-' || c == '_' || c == '.') enc[j++] = (char)c;
-        else { enc[j++] = '%'; enc[j++] = hex[(c >> 4) & 0xF]; enc[j++] = hex[c & 0xF]; }
+    const char *cp = clipped, *cend = clipped + clen;
+    while (cp < cend) {
+        const char *cur = cp;
+        utf8_next(&cp, cend);
+        size_t n = (size_t)(cp - cur);
+        size_t need = 0;
+        for (size_t k = 0; k < n; k++) {
+            unsigned char c = (unsigned char)cur[k];
+            need += (isalnum(c) || c == '-' || c == '_' || c == '.') ? 1 : 3;
+        }
+        if (j + need >= sizeof(enc)) break;
+        for (size_t k = 0; k < n; k++) {
+            unsigned char c = (unsigned char)cur[k];
+            if (isalnum(c) || c == '-' || c == '_' || c == '.') enc[j++] = (char)c;
+            else { enc[j++] = '%'; enc[j++] = hex[(c >> 4) & 0xF]; enc[j++] = hex[c & 0xF]; }
+        }
     }
     enc[j] = '\0';
     unsigned int h = cl_hash(clipped);
-    char fb_url[580];
     snprintf(fb_url, sizeof(fb_url), "http://dict.youdao.com/dictvoice?audio=%s&le=zh", enc);
     if (g_studio_url[0]) {
         snprintf(url, sizeof(url), "%s/api/tts?text=%s&lang=zh&rate=slow", g_studio_url, enc);
@@ -174,8 +189,8 @@ static void cl_save_prog(void) {
 }
 
 static void cl_load_prog(void) {
-    if (!g_lessons || !g_mastered) return;
-    memset(g_mastered, 0, MAX_CL_LESSONS);
+    if (!g_lessons || !g_mastered || g_cl_cap <= 0) return;
+    memset(g_mastered, 0, (size_t)g_cl_cap);
     FILE *f = fopen(CL_PROG_PATH, "r");
     if (!f) return;
     char line[128];
@@ -193,16 +208,51 @@ static void cl_load_prog(void) {
     fclose(f);
 }
 
-static void cl_load_lessons(void) {
-    if (!g_lessons) g_lessons = (ClLesson *)calloc(MAX_CL_LESSONS, sizeof(ClLesson));
-    if (!g_mastered) g_mastered = (uint8_t *)calloc(MAX_CL_LESSONS, 1);
-    if (!g_lessons) return;
-
+static void cl_free_storage(void) {
+    free(g_lessons); g_lessons = NULL;
+    free(g_mastered); g_mastered = NULL;
     g_lesson_cnt = 0;
+    g_cl_cap = 0;
+    g_view_cnt = 0;
+    g_cl_loaded = 0;
+    g_paginated_lesson = -1;
+}
+
+static FILE *cl_open_data_file(void) {
     FILE *fp = fopen(CL_DATA_PATH, "r");
 #ifdef ZB_PREVIEW
     if (!fp) fp = fopen("../zhiban-studio/data/k12_classical_full_default.txt", "r");
 #endif
+    return fp;
+}
+
+static void cl_load_lessons(void) {
+    /* 统计文件实际篇目数，按需分配内存（56MB RAM 下避免开机固定预占 843KB） */
+    int need = 0;
+    FILE *fp = cl_open_data_file();
+    if (fp) {
+        char line[3200];
+        while (fgets(line, sizeof(line), fp) && need < MAX_CL_LESSONS) {
+            if (strncmp(line, "LESSON|", 7) == 0) need++;
+        }
+        fclose(fp);
+    }
+    if (need < 1) need = 1;
+    if (need > MAX_CL_LESSONS) need = MAX_CL_LESSONS;
+
+    if (!g_lessons || !g_mastered || g_cl_cap < need) {
+        cl_free_storage();
+        g_lessons = (ClLesson *)calloc((size_t)need, sizeof(ClLesson));
+        g_mastered = (uint8_t *)calloc((size_t)need, 1);
+        if (!g_lessons || !g_mastered) {
+            cl_free_storage();
+            return;
+        }
+        g_cl_cap = need;
+    }
+
+    g_lesson_cnt = 0;
+    fp = cl_open_data_file();
     if (fp) {
         char line[3200];
         ClLesson *cur = NULL;
@@ -211,7 +261,7 @@ static void cl_load_lessons(void) {
             if (!line[0] || line[0] == '#') continue;
             char *f[8];
             int n = cl_split(line, f, 8);
-            if (strcmp(f[0], "LESSON") == 0 && n >= 8 && g_lesson_cnt < MAX_CL_LESSONS) {
+            if (strcmp(f[0], "LESSON") == 0 && n >= 8 && g_lesson_cnt < g_cl_cap) {
                 cur = &g_lessons[g_lesson_cnt++];
                 memset(cur, 0, sizeof(*cur));
                 cur->stage = atoi(f[1]); if (cur->stage < 1 || cur->stage > 3) cur->stage = 1;
@@ -233,7 +283,7 @@ static void cl_load_lessons(void) {
         }
         fclose(fp);
     }
-    if (g_lesson_cnt == 0) {
+    if (g_lesson_cnt == 0 && g_cl_cap >= 1) {
         ClLesson *l = &g_lessons[g_lesson_cnt++];
         l->stage = 1; l->order = 1;
         snprintf(l->title, sizeof(l->title), "司马光");
@@ -242,13 +292,16 @@ static void cl_load_lessons(void) {
         snprintf(l->original, sizeof(l->original), "群儿戏于庭，一儿登瓮，足跌没水中。众皆弃去，光持石击瓮破之，水迸，儿得活。");
         snprintf(l->translation, sizeof(l->translation), "一群孩子在庭院玩耍，一人爬缸失足落水，众人吓跑，司马光砸缸救人。");
         l->kp_cnt = 1;
-        snprintf(l->kps[0].kind, 24, "古今异义");
-        snprintf(l->kps[0].term, 48, "弃去");
-        snprintf(l->kps[0].detail, 260, "「去」在古文中意为「离开」，不同于现代汉语「前往」。");
-        snprintf(l->kps[0].quiz_q, 140, "「众皆弃去」中「去」的意思是？");
-        snprintf(l->kps[0].quiz_a, 112, "离开、跑开");
+        snprintf(l->kps[0].kind, sizeof(l->kps[0].kind), "古今异义");
+        snprintf(l->kps[0].term, sizeof(l->kps[0].term), "弃去");
+        snprintf(l->kps[0].detail, sizeof(l->kps[0].detail), "「去」在古文中意为「离开」，不同于现代汉语「前往」。");
+        snprintf(l->kps[0].quiz_q, sizeof(l->kps[0].quiz_q), "「众皆弃去」中「去」的意思是？");
+        snprintf(l->kps[0].quiz_a, sizeof(l->kps[0].quiz_a), "离开、跑开");
     }
     g_paginated_lesson = -1;
+    g_orig_pg_cnt = 1; g_orig_offs[0] = 0; g_orig_pg = 0;
+    g_tr_pg_cnt = 1;   g_tr_offs[0] = 0;   g_tr_pg = 0;
+    g_cl_loaded = 1;
     cl_load_prog();
 }
 
@@ -295,6 +348,8 @@ static void cl_ensure_paginated(int li, Rect orig_box, Rect tr_box) {
 
 static void cl_build_quiz(void) {
     g_q_pick = -1;
+    g_q_valid = 0;
+    g_q_opt_cnt = 0;
     if (g_view_cnt <= 0 || !g_lessons) return;
     int pool_l[180], pool_k[180], pn = 0;
     if (g_quiz_scope_lesson) {
@@ -310,7 +365,12 @@ static void cl_build_quiz(void) {
             int li = g_view[vi];
             for (int k = 0; k < g_lessons[li].kp_cnt && pn < 180; k++) {
                 if (g_lessons[li].kps[k].quiz_q[0] && g_lessons[li].kps[k].quiz_a[0]) {
-                    pool_l[pn] = li; pool_k[pn] = k; pn++;
+                    /* 避免与本篇已加入项重复 */
+                    int dup = 0;
+                    for (int x = 0; x < pn; x++) {
+                        if (pool_l[x] == li && pool_k[x] == k) { dup = 1; break; }
+                    }
+                    if (!dup) { pool_l[pn] = li; pool_k[pn] = k; pn++; }
                 }
             }
         }
@@ -324,40 +384,81 @@ static void cl_build_quiz(void) {
         for (int i = 0; i < pn && sn < 16; i++) if (pool_l[i] == cur_l) sub_idx[sn++] = i;
         if (sn > 0) target = sub_idx[rand() % sn];
     }
-    g_q_ok = rand() % 4;
-    int chosen[4] = {-1, -1, -1, -1};
-    chosen[g_q_ok] = target;
-    for (int s = 0; s < 4; s++) {
-        if (s == g_q_ok) continue;
+
+    /* 收集严格不重复答案的干扰项，若唯一项 < 4 则缩减选项数，杜绝重复按钮与越界 */
+    int chosen[4];
+    int n_chosen = 0;
+    chosen[n_chosen++] = target;
+    for (int s = 1; s < 4 && n_chosen < pn; s++) {
         int cand = -1;
         for (int t = 0; t < 64; t++) {
             int r = rand() % pn;
             int dup = 0;
-            for (int j = 0; j < 4; j++) {
-                if (chosen[j] >= 0 &&
-                    (chosen[j] == r || strcmp(g_lessons[pool_l[chosen[j]]].kps[pool_k[chosen[j]]].quiz_a,
-                                              g_lessons[pool_l[r]].kps[pool_k[r]].quiz_a) == 0)) dup = 1;
+            for (int j = 0; j < n_chosen; j++) {
+                if (chosen[j] == r ||
+                    strcmp(g_lessons[pool_l[chosen[j]]].kps[pool_k[chosen[j]]].quiz_a,
+                           g_lessons[pool_l[r]].kps[pool_k[r]].quiz_a) == 0) {
+                    dup = 1; break;
+                }
             }
             if (!dup) { cand = r; break; }
         }
-        chosen[s] = (cand >= 0) ? cand : ((target + s + 1) % pn);
+        if (cand < 0) {
+            for (int r = 0; r < pn; r++) {
+                int dup = 0;
+                for (int j = 0; j < n_chosen; j++) {
+                    if (chosen[j] == r ||
+                        strcmp(g_lessons[pool_l[chosen[j]]].kps[pool_k[chosen[j]]].quiz_a,
+                               g_lessons[pool_l[r]].kps[pool_k[r]].quiz_a) == 0) {
+                        dup = 1; break;
+                    }
+                }
+                if (!dup) { cand = r; break; }
+            }
+        }
+        if (cand >= 0) chosen[n_chosen++] = cand;
+        else break;
     }
-    for (int i = 0; i < 4; i++) {
+
+    /* 随机打乱选项位置并记录正确答案下标 */
+    for (int i = n_chosen - 1; i > 0; i--) {
+        int j = rand() % (i + 1);
+        int tmp = chosen[i]; chosen[i] = chosen[j]; chosen[j] = tmp;
+    }
+    g_q_opt_cnt = n_chosen;
+    g_q_ok = 0;
+    for (int i = 0; i < n_chosen; i++) {
         g_q_lesson[i] = pool_l[chosen[i]];
         g_q_kp[i] = pool_k[chosen[i]];
+        if (chosen[i] == target) g_q_ok = i;
     }
+    g_q_valid = 1;
 }
 
 static void cl_rebuild_view(void) {
     g_view_cnt = 0;
+    g_orig_pg = 0; g_tr_pg = 0;
+    g_orig_pg_cnt = 1; g_orig_offs[0] = 0;
+    g_tr_pg_cnt = 1;   g_tr_offs[0] = 0;
+    g_paginated_lesson = -1;
+    if (!g_lessons || !g_mastered) {
+        g_q_valid = 0; g_q_opt_cnt = 0;
+        return;
+    }
     for (int i = 0; i < g_lesson_cnt; i++) {
         if (g_lessons[i].stage == g_stage) g_view[g_view_cnt++] = i;
     }
     if (g_pos >= g_view_cnt) g_pos = 0;
     g_dir_page = g_pos / 6;
     g_kp_idx = 0; g_kp_scroll = 0; g_kp_show_ans = 0;
-    g_paginated_lesson = -1;
     cl_build_quiz();
+}
+
+static void cl_ensure_loaded(void) {
+    if (g_cl_loaded && g_lessons && g_mastered) return;
+    cl_load_studio();
+    cl_load_lessons();
+    cl_rebuild_view();
 }
 
 typedef struct {
@@ -418,22 +519,32 @@ static void get_cl_layout(ClLayout *L) {
 
 static void cl_select_lesson(int new_pos) {
     if (g_view_cnt <= 0) return;
+    classical_study_stop_audio();
     g_pos = (new_pos + g_view_cnt) % g_view_cnt;
     g_dir_page = g_pos / 6;
     g_orig_pg = 0; g_tr_pg = 0;
+    g_orig_pg_cnt = 1; g_orig_offs[0] = 0;
+    g_tr_pg_cnt = 1;   g_tr_offs[0] = 0;
     g_kp_idx = 0; g_kp_scroll = 0; g_kp_show_ans = 0;
     g_paginated_lesson = -1;
     cl_build_quiz();
 }
 
-void classical_study_init(void) { cl_load_studio(); cl_load_lessons(); cl_rebuild_view(); }
-void classical_study_reload(void) { cl_load_studio(); cl_load_lessons(); cl_rebuild_view(); }
+void classical_study_init(void) {
+    /* 首次进入时按需分配，开机不预占 843KB RAM */
+    cl_load_studio();
+}
+void classical_study_reload(void) {
+    cl_load_studio();
+    cl_load_lessons();
+    cl_rebuild_view();
+}
 void classical_study_stop_audio(void) { if (g_cl_spoke) { g_cl_spoke = 0; sound_fx_stop(); } }
 void classical_study_tick(AppState *st) { (void)st; }
 void classical_study_shutdown(void) {
+    classical_study_stop_audio();
     cl_save_prog();
-    free(g_lessons); g_lessons = NULL;
-    free(g_mastered); g_mastered = NULL;
+    cl_free_storage();
 }
 
 static int cl_seg_hit(Rect r, int n, int x, int y) {
@@ -443,17 +554,22 @@ static int cl_seg_hit(Rect r, int n, int x, int y) {
 }
 
 static void cl_page_step(int dir) {
-    if (g_view_cnt <= 0) return;
+    if (g_view_cnt <= 0 || !g_lessons) return;
     int li = g_view[g_pos];
+    ClLayout L; get_cl_layout(&L);
+    cl_ensure_paginated(li, L.orig_box, L.tr_box);
     if (g_tab == 0) {
+        classical_study_stop_audio();
         if (dir > 0 && g_orig_pg + 1 < g_orig_pg_cnt) g_orig_pg++;
         else if (dir < 0 && g_orig_pg > 0) g_orig_pg--;
         else cl_select_lesson(g_pos + dir);
     } else if (g_tab == 1) {
+        classical_study_stop_audio();
         if (dir > 0 && g_tr_pg + 1 < g_tr_pg_cnt) g_tr_pg++;
         else if (dir < 0 && g_tr_pg > 0) g_tr_pg--;
         else cl_select_lesson(g_pos + dir);
     } else if (g_tab == 2) {
+        classical_study_stop_audio();
         int kc = g_lessons[li].kp_cnt;
         if (kc > 0) {
             g_kp_idx = (g_kp_idx + dir + kc) % kc;
@@ -467,6 +583,7 @@ static void cl_page_step(int dir) {
 }
 
 void classical_study_handle_event(AppState *st, const TouchEvent *ev) {
+    cl_ensure_loaded();
     if (ev->type == TOUCH_SWIPE_LEFT) {
         if (g_dir_open) { int mp = (g_view_cnt + 5) / 6; if (mp > 0) g_dir_page = (g_dir_page + 1) % mp; }
         else cl_page_step(1);
@@ -478,12 +595,16 @@ void classical_study_handle_event(AppState *st, const TouchEvent *ev) {
         st->need_redraw = 1; return;
     }
     if (ev->type != TOUCH_TAP) return;
-    if (app_handle_topbar_tap(st, ev->x, ev->y, 1)) return;
+    if (app_handle_topbar_tap(st, ev->x, ev->y, 1)) {
+        if (st->screen != SCREEN_CLASSICAL_STUDY) classical_study_stop_audio();
+        return;
+    }
+    if (!g_lessons || !g_mastered) return;
 
     ClLayout L; get_cl_layout(&L);
     int h = cl_seg_hit(L.seg_stage, 3, ev->x, ev->y);
     if (h >= 0) {
-        if (g_stage != h + 1) { g_stage = h + 1; g_pos = 0; g_dir_open = 0; cl_rebuild_view(); }
+        if (g_stage != h + 1) { classical_study_stop_audio(); g_stage = h + 1; g_pos = 0; g_dir_open = 0; cl_rebuild_view(); }
         st->need_redraw = 1; return;
     }
     if (rect_contains(L.btn_dir, ev->x, ev->y)) {
@@ -496,6 +617,7 @@ void classical_study_handle_event(AppState *st, const TouchEvent *ev) {
     }
     h = cl_seg_hit(L.seg_tab, 4, ev->x, ev->y);
     if (h >= 0) {
+        if (g_tab != h) classical_study_stop_audio();
         g_tab = h; g_dir_open = 0;
         if (g_tab == 3) cl_build_quiz();
         st->need_redraw = 1; return;
@@ -518,6 +640,9 @@ void classical_study_handle_event(AppState *st, const TouchEvent *ev) {
 
     int li = g_view[g_pos];
     const ClLesson *cur = &g_lessons[li];
+    cl_ensure_paginated(li, L.orig_box, L.tr_box);
+    if (g_orig_pg >= g_orig_pg_cnt) g_orig_pg = 0;
+    if (g_tr_pg >= g_tr_pg_cnt) g_tr_pg = 0;
 
     if (g_tab == 0) {
         if (rect_contains(L.bot4[0], ev->x, ev->y)) cl_page_step(-1);
@@ -543,26 +668,32 @@ void classical_study_handle_event(AppState *st, const TouchEvent *ev) {
             cl_speak(cur->kps[g_kp_idx].detail, 240);
         } else if (rect_contains(L.bot4[3], ev->x, ev->y)) cl_page_step(1);
     } else {
-        for (int i = 0; i < 4; i++) {
-            if (rect_contains(L.opts[i], ev->x, ev->y)) {
-                if (g_q_pick < 0) {
-                    g_q_pick = i; g_q_total++;
-                    if (i == g_q_ok) { g_q_right++; g_q_streak++; sound_fx_play(SFX_DING); }
-                    else { g_q_streak = 0; }
-                } else { cl_build_quiz(); }
-                st->need_redraw = 1; return;
+        if (g_q_valid && g_q_opt_cnt > 0) {
+            for (int i = 0; i < g_q_opt_cnt; i++) {
+                if (rect_contains(L.opts[i], ev->x, ev->y)) {
+                    if (g_q_pick < 0) {
+                        g_q_pick = i; g_q_total++;
+                        if (i == g_q_ok) { g_q_right++; g_q_streak++; study_log_add(2); sound_fx_play(SFX_DING); }
+                        else { g_q_streak = 0; }
+                    } else { cl_build_quiz(); }
+                    st->need_redraw = 1; return;
+                }
             }
         }
         if (rect_contains(L.bot4[0], ev->x, ev->y)) {
-            const ClKP *qk = &g_lessons[g_q_lesson[g_q_ok]].kps[g_q_kp[g_q_ok]];
-            cl_speak(qk->quiz_q, 200);
+            if (g_q_valid && g_q_opt_cnt > 0) {
+                const ClKP *qk = &g_lessons[g_q_lesson[g_q_ok]].kps[g_q_kp[g_q_ok]];
+                cl_speak(qk->quiz_q, 200);
+            }
         } else if (rect_contains(L.bot4[1], ev->x, ev->y)) {
             g_quiz_scope_lesson = !g_quiz_scope_lesson; cl_build_quiz();
         } else if (rect_contains(L.bot4[2], ev->x, ev->y)) {
-            /* 直达该题对应的知识点详解！ */
-            int tl = g_q_lesson[g_q_ok], tk = g_q_kp[g_q_ok];
-            for (int vi = 0; vi < g_view_cnt; vi++) if (g_view[vi] == tl) { cl_select_lesson(vi); break; }
-            g_tab = 2; g_kp_idx = tk; g_kp_scroll = (tk >= 5) ? tk - 4 : 0; g_kp_show_ans = 1;
+            if (g_q_valid && g_q_opt_cnt > 0) {
+                /* 直达该题对应的知识点详解！ */
+                int tl = g_q_lesson[g_q_ok], tk = g_q_kp[g_q_ok];
+                for (int vi = 0; vi < g_view_cnt; vi++) if (g_view[vi] == tl) { cl_select_lesson(vi); break; }
+                g_tab = 2; g_kp_idx = tk; g_kp_scroll = (tk >= 5) ? tk - 4 : 0; g_kp_show_ans = 1;
+            }
         } else if (rect_contains(L.bot4[3], ev->x, ev->y)) cl_build_quiz();
     }
     st->need_redraw = 1;
@@ -581,12 +712,23 @@ static void render_cl_dir(const ClLayout *L) {
 
         char top[72], sub[72];
         snprintf(top, sizeof(top), "%d. 《%s》", idx + 1, ls->title);
+        gfx_set_clip(r.x + 10, r.y + 4, r.w - 80, 26);
         gfx_draw_text_bold(r.x + 12, r.y + 8, top, 14, UI->ink);
-        if (g_mastered[li]) gfx_draw_text(r.x + r.w - 64, r.y + 8, "★已学", 12, UI->ok);
+        gfx_reset_clip();
+        if (g_mastered[li]) gfx_draw_text(r.x + r.w - 68, r.y + 8, "[已学]", 12, UI->ok);
         snprintf(sub, sizeof(sub), "%s · %d条知识点", ls->author, ls->kp_cnt);
         cl_utf8_trunc(top, sizeof(top), sub, 19);
+        gfx_set_clip(r.x + 10, r.y + 32, r.w - 20, r.h - 34);
         gfx_draw_text(r.x + 12, r.y + 36, top, 12, UI->muted);
+        gfx_reset_clip();
     }
+}
+
+static int cl_utf8_chars(const char *s) {
+    int n = 0;
+    const char *p = s, *end = s + strlen(s);
+    while (p < end) { utf8_next(&p, end); n++; }
+    return n;
 }
 
 static void render_cl_kps(const ClLayout *L, const ClLesson *cur) {
@@ -604,10 +746,17 @@ static void render_cl_kps(const ClLayout *L, const ClLesson *cur) {
         gfx_fill_round_rect(r.x, r.y, r.w, r.h, 10, sel ? UI->accent : UI->surface_alt);
         if (!sel) gfx_stroke_round_rect(r.x, r.y, r.w, r.h, 10, 1, UI->hairline);
 
-        char lbl[72], t_short[48];
-        cl_utf8_trunc(t_short, sizeof(t_short), kp->term, 8);
+        /* 按 kind 长度动态截断词条并加 clip，彻底防止溢出撞入右侧面板 */
+        int klen = cl_utf8_chars(kp->kind);
+        int max_t = 10 - klen;
+        if (max_t < 4) max_t = 4;
+        if (max_t > 7) max_t = 7;
+        char lbl[96], t_short[64];
+        cl_utf8_trunc(t_short, sizeof(t_short), kp->term, max_t);
         snprintf(lbl, sizeof(lbl), "[%s] %s", kp->kind, t_short);
+        gfx_set_clip(r.x + 6, r.y + 2, r.w - 12, r.h - 4);
         gfx_draw_text(r.x + 10, r.y + (r.h - 17) / 2, lbl, 12, sel ? UI->on_accent : UI->ink);
+        gfx_reset_clip();
     }
 
     /* 右侧当前知识点详拆面板 */
@@ -617,12 +766,16 @@ static void render_cl_kps(const ClLayout *L, const ClLesson *cur) {
     gfx_stroke_round_rect(d.x, d.y, d.w, d.h, 12, 1, UI->hairline);
 
     ui_pill((Rect){d.x + 12, d.y + 10, 96, 26}, UI->accent_soft, UI->accent, kp->kind, 12);
-    char hdr[64];
-    cl_utf8_trunc(hdr, sizeof(hdr), kp->term, 14);
-    gfx_draw_text_bold(d.x + 118, d.y + 12, hdr, 15, UI->ink);
     char cnt_s[24];
     snprintf(cnt_s, sizeof(cnt_s), "%d/%d", g_kp_idx + 1, cur->kp_cnt);
-    gfx_draw_text(d.x + d.w - 44, d.y + 13, cnt_s, 12, UI->muted);
+    int cnt_w = gfx_measure_text(cnt_s, 12);
+    int cnt_x = d.x + d.w - cnt_w - 12;
+    gfx_set_clip(d.x + 114, d.y + 6, cnt_x - (d.x + 120), 32);
+    gfx_draw_text_bold(d.x + 118, d.y + 12, kp->term, 15, UI->ink);
+    gfx_reset_clip();
+    gfx_set_clip(d.x + 8, d.y + 6, d.w - 16, 32);
+    gfx_draw_text(cnt_x, d.y + 13, cnt_s, 12, UI->muted);
+    gfx_reset_clip();
 
     ui_hairline(d.x + 12, d.y + 44, d.w - 24);
     Rect db = {d.x + 14, d.y + 52, d.w - 28, d.h - 108};
@@ -640,18 +793,24 @@ static void render_cl_kps(const ClLayout *L, const ClLesson *cur) {
 
 static void render_cl_quiz(const ClLayout *L) {
     Rect c = L->card;
+    if (!g_q_valid || g_q_opt_cnt <= 0) {
+        gfx_draw_text_centered(c, "当前篇目/学段暂无考题，可切换范围或篇目", 15, UI->muted);
+        return;
+    }
     const ClLesson *ql = &g_lessons[g_q_lesson[g_q_ok]];
     const ClKP *qk = &ql->kps[g_q_kp[g_q_ok]];
 
     char hdr[112];
     snprintf(hdr, sizeof(hdr), "《%s》· [%s] · 连对 %d · 正确 %d/%d",
              ql->title, qk->kind, g_q_streak, g_q_right, g_q_total);
+    gfx_set_clip(c.x + 12, c.y + 4, c.w - 24, 28);
     gfx_draw_text(c.x + 16, c.y + 8, hdr, 12, UI->accent);
+    gfx_reset_clip();
 
     Rect qb = {c.x + 16, c.y + 34, c.w - 32, 70};
     gfx_draw_text_page(qb, qk->quiz_q, (int)strlen(qk->quiz_q), 0, 15, 4, UI->ink);
 
-    for (int i = 0; i < 4; i++) {
+    for (int i = 0; i < g_q_opt_cnt; i++) {
         int kind = UI_BTN_QUIET;
         if (g_q_pick >= 0) {
             if (i == g_q_ok) kind = UI_BTN_PRIMARY;
@@ -666,6 +825,7 @@ static void render_cl_quiz(const ClLayout *L) {
 }
 
 void classical_study_render(AppState *st) {
+    cl_ensure_loaded();
     gfx_clear_wallpaper(st->wallpaper_theme);
     app_draw_topbar(st, "文言文学堂 · 原文与考点", 1);
 
@@ -674,31 +834,35 @@ void classical_study_render(AppState *st) {
     ui_segmented(L.seg_stage, stages, 3, g_stage - 1, 13);
 
     int done_cnt = 0;
-    for (int i = 0; i < g_view_cnt; i++) if (g_mastered[g_view[i]]) done_cnt++;
+    if (g_mastered) {
+        for (int i = 0; i < g_view_cnt; i++) if (g_mastered[g_view[i]]) done_cnt++;
+    }
 
     char dbtn[80], pbtn[48];
-    if (g_view_cnt > 0) {
+    if (g_view_cnt > 0 && g_lessons && g_mastered) {
         const ClLesson *cur = &g_lessons[g_view[g_pos]];
         cl_ensure_paginated(g_view[g_pos], L.orig_box, L.tr_box);
         char ts[40]; cl_utf8_trunc(ts, sizeof(ts), cur->title, 9);
         if (g_dir_open) snprintf(dbtn, sizeof(dbtn), "关闭目录 (%d篇)", g_view_cnt);
-        else snprintf(dbtn, sizeof(dbtn), "《%s》(%d/%d) ▾", ts, g_pos + 1, g_view_cnt);
-        snprintf(pbtn, sizeof(pbtn), g_mastered[g_view[g_pos]] ? "★已背 (%d/%d)" : "标为已背 (%d/%d)", done_cnt, g_view_cnt);
+        else snprintf(dbtn, sizeof(dbtn), "《%s》(%d/%d) v", ts, g_pos + 1, g_view_cnt);
+        snprintf(pbtn, sizeof(pbtn), g_mastered[g_view[g_pos]] ? "[已背] (%d/%d)" : "标为已背 (%d/%d)", done_cnt, g_view_cnt);
     } else {
         snprintf(dbtn, sizeof(dbtn), "选篇目 (0篇)");
         snprintf(pbtn, sizeof(pbtn), "已学 0/0");
     }
     ui_btn(L.btn_dir, dbtn, g_dir_open ? UI_BTN_PRIMARY : UI_BTN_GHOST, 0, 13);
-    ui_btn(L.btn_prog, pbtn, (g_view_cnt && g_mastered[g_view[g_pos]]) ? UI_BTN_PRIMARY : UI_BTN_QUIET, 0, 12);
+    ui_btn(L.btn_prog, pbtn, (g_view_cnt > 0 && g_mastered && g_mastered[g_view[g_pos]]) ? UI_BTN_PRIMARY : UI_BTN_QUIET, 0, 12);
 
     char t_kp[32];
-    int kpc = (g_view_cnt > 0) ? g_lessons[g_view[g_pos]].kp_cnt : 0;
+    int kpc = (g_view_cnt > 0 && g_lessons) ? g_lessons[g_view[g_pos]].kp_cnt : 0;
     snprintf(t_kp, sizeof(t_kp), "知识点(%d)", kpc);
     const char *tabs[4] = {"原文通读", "译文赏析", t_kp, "考点闯关"};
     ui_segmented(L.seg_tab, tabs, 4, g_tab, 13);
 
     ui_card(L.card, 0);
-    if (g_view_cnt <= 0) {
+    if (!g_lessons || !g_mastered) {
+        gfx_draw_text_centered(L.card, "内存不足，文言文库加载失败", 15, UI->danger);
+    } else if (g_view_cnt <= 0) {
         gfx_draw_text_centered(L.card, "当前学段暂无篇目，请在后台添加", 15, UI->muted);
     } else if (g_dir_open) {
         render_cl_dir(&L);
@@ -707,10 +871,13 @@ void classical_study_render(AppState *st) {
         if (g_tab == 0) {
             char meta[112];
             snprintf(meta, sizeof(meta), "《%s》 · %s", cur->title, cur->author);
+            gfx_set_clip(L.card.x + 16, L.card.y + 6, L.card.w - 140, 30);
             gfx_draw_text_bold(L.card.x + 20, L.card.y + 10, meta, 15, UI->accent);
+            gfx_reset_clip();
             char pg[36];
             snprintf(pg, sizeof(pg), "原文 %d/%d页", g_orig_pg + 1, g_orig_pg_cnt);
-            gfx_draw_text(L.card.x + L.card.w - 118, L.card.y + 12, pg, 12, UI->muted);
+            int pgw = gfx_measure_text(pg, 12);
+            gfx_draw_text(L.card.x + L.card.w - pgw - 16, L.card.y + 12, pg, 12, UI->muted);
             ui_hairline(L.card.x + 18, L.card.y + 40, L.card.w - 36);
             gfx_draw_text_page(L.orig_box, cur->original, (int)strlen(cur->original), g_orig_offs[g_orig_pg], 16, 8, UI->ink);
         } else if (g_tab == 1) {
@@ -720,7 +887,8 @@ void classical_study_render(AppState *st) {
             gfx_draw_text_page(bg_r, bgb, (int)strlen(bgb), 0, 12, 3, UI->accent);
             char pg[36];
             snprintf(pg, sizeof(pg), "译文 %d/%d页", g_tr_pg + 1, g_tr_pg_cnt);
-            gfx_draw_text(L.card.x + L.card.w - 116, L.card.y + 10, pg, 12, UI->muted);
+            int pgw = gfx_measure_text(pg, 12);
+            gfx_draw_text(L.card.x + L.card.w - pgw - 16, L.card.y + 10, pg, 12, UI->muted);
             ui_hairline(L.card.x + 18, L.card.y + 64, L.card.w - 36);
             gfx_draw_text_page(L.tr_box, cur->translation, (int)strlen(cur->translation), g_tr_offs[g_tr_pg], 14, 6, UI->ink_soft);
         } else if (g_tab == 2) {

@@ -23,6 +23,7 @@ static uint64_t g_banner_until = 0;
 
 /* 防沉迷与家长算术锁弹窗：0=无, 1=温馨护眼, 2=家长算术解锁 */
 static int g_guard_modal = 0;
+static int g_temp_bonus_plays = 0; /* 仅内存态临时加局，跨天清零，绝不改 game_daily_limit */
 static int g_math_a = 16, g_math_b = 7, g_math_op = 0, g_math_ans = 23;
 static int g_math_opts[4] = {21, 23, 25, 29};
 
@@ -40,7 +41,32 @@ static void gi_roll_day(AppState *st) {
         st->game_today_date = today;
         st->game_today_plays = 0;
         st->game_today_reward_mask = 0;
+        g_temp_bonus_plays = 0;
     }
+}
+
+void game_island_on_leave(void) {
+    g_mode = GI_MENU;
+    g_guard_modal = 0;
+    g_banner_until = 0;
+}
+
+int game_island_consume_play(AppState *st) {
+    if (!st) return 1;
+    gi_roll_day(st);
+    if (st->game_daily_limit > 0) {
+        int eff_limit = st->game_daily_limit + g_temp_bonus_plays;
+        if (st->game_today_plays >= eff_limit) {
+            g_mode = GI_MENU;
+            g_guard_modal = 1;
+            st->screen = SCREEN_GAME_ISLAND;
+            st->need_redraw = 1;
+            return 0;
+        }
+    }
+    st->game_today_plays++;
+    app_save_config(st);
+    return 1;
 }
 
 static void gen_parent_math(void) {
@@ -50,11 +76,26 @@ static void gen_parent_math(void) {
     g_math_ans = g_math_op ? (g_math_a - g_math_b) : (g_math_a + g_math_b);
     int pos = rand() % 4;
     for (int i = 0; i < 4; i++) {
-        if (i == pos) g_math_opts[i] = g_math_ans;
-        else {
+        if (i == pos) {
+            g_math_opts[i] = g_math_ans;
+        } else {
             int d = (i - pos) * 2;
             if (d == 0) d = 3;
-            g_math_opts[i] = g_math_ans + d;
+            int v = g_math_ans + d;
+            if (v < 0) v = g_math_ans + (i + 1) * 2;
+            g_math_opts[i] = v;
+        }
+    }
+    for (int i = 0; i < 4; i++) {
+        if (i == pos) continue;
+        int guard = 0;
+        while (guard++ < 32) {
+            int dup = (g_math_opts[i] == g_math_ans || g_math_opts[i] < 0);
+            for (int j = 0; j < i && !dup; j++) {
+                if (g_math_opts[i] == g_math_opts[j]) dup = 1;
+            }
+            if (!dup) break;
+            g_math_opts[i] += 2;
         }
     }
 }
@@ -244,6 +285,7 @@ void game_island_tick(AppState *st) {
             }
             if (alive == 0) {
                 show_win(st, 5, "砖块全清空！");
+                if (!game_island_consume_play(st)) return;
                 start_blocks(st);
             }
             st->need_redraw = 1;
@@ -259,7 +301,7 @@ static void draw_gi_topbar(AppState *st, const char *title) {
 
     Rect b_back = {18, 14, 108, 46};
     gfx_fill_round_rect(b_back.x, b_back.y, b_back.w, b_back.h, 23, kt->back_btn);
-    gfx_draw_text_centered(b_back, "‹ 返回", 20, rgb565(255, 255, 255));
+    gfx_draw_text_centered(b_back, "< 返回", 20, rgb565(255, 255, 255));
 
     gfx_draw_text_centered((Rect){150, 14, 270, 46}, title, 28, kt->title_ink);
 
@@ -269,7 +311,7 @@ static void draw_gi_topbar(AppState *st, const char *title) {
     if (st->game_daily_limit <= 0) {
         snprintf(rb, sizeof(rb), "畅玩模式");
     } else {
-        int left = st->game_daily_limit - st->game_today_plays;
+        int left = (st->game_daily_limit + g_temp_bonus_plays) - st->game_today_plays;
         if (left < 0) left = 0;
         snprintf(rb, sizeof(rb), "今日剩余 %d 局", left);
     }
@@ -322,7 +364,8 @@ void game_island_render(AppState *st) {
             gfx_stroke_round_rect(p.x, p.y, p.w, p.h, 28, 3, kt->accent);
             gfx_draw_text_centered((Rect){p.x, p.y + 26, p.w, 44}, "护眼休息时间到", 28, kt->title_ink);
             char msg[96];
-            snprintf(msg, sizeof(msg), "今天已经玩够 %d 局啦！", st->game_daily_limit > 0 ? st->game_daily_limit : 5);
+            int eff_limit = (st->game_daily_limit > 0 ? st->game_daily_limit : 5) + g_temp_bonus_plays;
+            snprintf(msg, sizeof(msg), "今天已经玩够 %d 局啦！", eff_limit);
             gfx_draw_text_centered((Rect){p.x, p.y + 88, p.w, 34}, msg, 22, kt->accent);
             gfx_draw_text_centered((Rect){p.x, p.y + 132, p.w, 32},
                                    "让小眼睛休息一下，去学习乐园逛逛吧~", 18, kt->sub_ink);
@@ -478,6 +521,44 @@ void game_island_render(AppState *st) {
 void game_island_handle_event(AppState *st, const TouchEvent *ev) {
     if (!ev) return;
 
+    /* 弹窗打开时优先拦截并吞掉全部点击（含左上角返回与拖拽），防止穿透 */
+    if (g_guard_modal != 0) {
+        if (ev->type != TOUCH_TAP) return;
+        if (g_guard_modal == 1) {
+            if (rect_contains((Rect){148, 296, 236, 62}, ev->x, ev->y)) {
+                g_guard_modal = 0;
+                st->screen = SCREEN_HUB_LEARN;
+                st->need_redraw = 1;
+            } else if (rect_contains((Rect){416, 296, 236, 62}, ev->x, ev->y)) {
+                gen_parent_math();
+                g_guard_modal = 2;
+                st->need_redraw = 1;
+            }
+            return;
+        }
+        if (g_guard_modal == 2) {
+            for (int i = 0; i < 4; i++) {
+                Rect or = {166 + i * 120, 224, 108, 72};
+                if (rect_contains(or, ev->x, ev->y)) {
+                    if (g_math_opts[i] == g_math_ans) {
+                        g_temp_bonus_plays += 3;
+                        g_guard_modal = 0;
+                    } else {
+                        gen_parent_math();
+                    }
+                    st->need_redraw = 1;
+                    return;
+                }
+            }
+            if (rect_contains((Rect){280, 324, 240, 52}, ev->x, ev->y)) {
+                g_guard_modal = 0;
+                st->need_redraw = 1;
+            }
+            return;
+        }
+        return;
+    }
+
     if (g_mode == GI_BLOCKS && (ev->type == TOUCH_DOWN || ev->type == TOUCH_MOVE || ev->type == TOUCH_TAP)) {
         if (ev->y > 74) {
             g_pad_x = ev->x - 64;
@@ -502,51 +583,10 @@ void game_island_handle_event(AppState *st, const TouchEvent *ev) {
         return;
     }
 
-    if (g_guard_modal == 1) {
-        if (rect_contains((Rect){148, 296, 236, 62}, ev->x, ev->y)) {
-            g_guard_modal = 0;
-            st->screen = SCREEN_HUB_LEARN;
-            st->need_redraw = 1;
-        } else if (rect_contains((Rect){416, 296, 236, 62}, ev->x, ev->y)) {
-            gen_parent_math();
-            g_guard_modal = 2;
-            st->need_redraw = 1;
-        }
-        return;
-    }
-    if (g_guard_modal == 2) {
-        for (int i = 0; i < 4; i++) {
-            Rect or = {166 + i * 120, 224, 108, 72};
-            if (rect_contains(or, ev->x, ev->y)) {
-                if (g_math_opts[i] == g_math_ans) {
-                    st->game_daily_limit += 3;
-                    app_save_config(st);
-                    g_guard_modal = 0;
-                } else {
-                    gen_parent_math();
-                }
-                st->need_redraw = 1;
-                return;
-            }
-        }
-        if (rect_contains((Rect){280, 324, 240, 52}, ev->x, ev->y)) {
-            g_guard_modal = 0;
-            st->need_redraw = 1;
-        }
-        return;
-    }
-
     if (g_mode == GI_MENU) {
-        gi_roll_day(st);
         for (int i = 0; i < 8; i++) {
             if (rect_contains(gi_menu_rect(i), ev->x, ev->y)) {
-                if (st->game_daily_limit > 0 && st->game_today_plays >= st->game_daily_limit) {
-                    g_guard_modal = 1;
-                    st->need_redraw = 1;
-                    return;
-                }
-                st->game_today_plays++;
-                app_save_config(st);
+                if (!game_island_consume_play(st)) return;
                 if (i == 0) start_mole(st);
                 else if (i == 1) start_color();
                 else if (i == 2) start_memory();
@@ -572,6 +612,7 @@ void game_island_handle_event(AppState *st, const TouchEvent *ev) {
                 g_mole_next_ms = st->now_ms + 1350;
                 if (g_mole_score >= 8) {
                     show_win(st, 0, "打地鼠过关！");
+                    if (!game_island_consume_play(st)) return;
                     g_mole_score = 0;
                 }
                 st->need_redraw = 1;
@@ -587,6 +628,7 @@ void game_island_handle_event(AppState *st, const TouchEvent *ev) {
                     g_col_score++;
                     if (g_col_score >= 5) {
                         show_win(st, 1, "色彩小达人！");
+                        if (!game_island_consume_play(st)) return;
                         g_col_score = 0;
                     }
                     shuffle_colors();
@@ -614,6 +656,7 @@ void game_island_handle_event(AppState *st, const TouchEvent *ev) {
                         for (int k = 0; k < 8; k++) if (g_mem_state[k] != 2) all = 0;
                         if (all) {
                             show_win(st, 2, "记忆力超强！");
+                            if (!game_island_consume_play(st)) return;
                             start_memory();
                         }
                     } else {
@@ -632,6 +675,7 @@ void game_island_handle_event(AppState *st, const TouchEvent *ev) {
                 g_diff_score++;
                 if (g_diff_score >= 5) {
                     show_win(st, 3, "火眼金睛！");
+                    if (!game_island_consume_play(st)) return;
                     g_diff_score = 0;
                 }
                 next_diff();
@@ -641,6 +685,7 @@ void game_island_handle_event(AppState *st, const TouchEvent *ev) {
         }
     } else if (g_mode == GI_TTT) {
         if (g_ttt_over) {
+            if (!game_island_consume_play(st)) return;
             start_ttt();
             st->need_redraw = 1;
             return;

@@ -59,6 +59,7 @@ void gfx_draw_line(int x0, int y0, int x1, int y1, int thickness, uint16_t color
 void gfx_blit_rgb565(int dst_x, int dst_y, int dst_w, int dst_h,
                      const uint16_t *src, int src_w, int src_h);
 
+int  gfx_scale_font_px(int px);
 int  gfx_measure_text(const char *utf8, int px_size);
 void gfx_draw_text(int x, int y, const char *utf8, int px_size, uint16_t color);
 /* 字库只有常规字重，用 1px 双描边模拟半粗，用于标题与数字 */

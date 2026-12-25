@@ -37,12 +37,6 @@ typedef enum {
     SCREEN_MOTION_GAME,
     SCREEN_GAME,
     SCREEN_SETTINGS,
-    /* Elder Companion Screens */
-    SCREEN_ELDER_MED,
-    SCREEN_ELDER_FAMILY,
-    SCREEN_ELDER_NEWS,
-    SCREEN_ELDER_MEMOIR,
-    SCREEN_ELDER_BRAIN,
     /* Wi-Fi Settings */
     SCREEN_WIFI,
     /* Kids OS 3D Cartoon Screens */
@@ -64,8 +58,6 @@ typedef enum {
 typedef struct {
     ScreenId screen;
     int home_page;       /* 0..2 */
-    int elder_mode;      /* 0=standard desktop, 1=elder big-font companion */
-    int elder_page;      /* 0..1 */
     int wallpaper_theme; /* 0..3 */
     int kid_theme;             /* 0=男宝蓝天版, 1=女宝粉甜版 */
     int game_daily_limit;       /* 3/5/10/0(不限), 默认 5 */
@@ -157,7 +149,6 @@ void fm_render(AppState *st);
 void fm_pause_if_playing(void);
 int  fm_is_playing(void);
 void fm_reload(void);
-void fm_enter_elder_opera(void);
 void fm_get_status(char *name_out, size_t ncap, char *status_out, size_t scap, int *playing_out);
 void fm_remote_ctl(const char *action);
 
@@ -269,6 +260,7 @@ void storybook_tick(AppState *st);
 void storybook_render(AppState *st);
 void storybook_reload(void);
 void storybook_stop_audio(void);
+void storybook_on_leave(AppState *st);
 int  storybook_is_playing(void);
 
 /* 14. Photo Frame */
@@ -307,6 +299,7 @@ void game_render(AppState *st);
 /* 18. Appearance & Settings */
 void settings_init(void);
 void settings_shutdown(void);
+void settings_on_leave(void);
 void settings_handle_event(AppState *st, const TouchEvent *ev);
 void settings_render(AppState *st);
 int  settings_get_vol(void);
@@ -319,53 +312,6 @@ void web_ctrl_init(void);
 void web_ctrl_shutdown(void);
 void web_ctrl_tick(AppState *st);
 void notify_add_external(const char *title, const char *body, AppState *st);
-
-/* 19. Elder Companion Modules */
-void elder_home_render(const AppState *st);
-void elder_home_handle_event(AppState *st, const TouchEvent *ev);
-
-void elder_med_init(void);
-void elder_med_shutdown(void);
-void elder_med_reload(void);
-void elder_med_bg_tick(AppState *st);
-void elder_med_tick(AppState *st);
-int  elder_med_is_ringing(void);
-int  elder_med_handle_overlay(AppState *st, int x, int y);
-void elder_med_render_overlay(AppState *st);
-void elder_med_handle_event(AppState *st, const TouchEvent *ev);
-void elder_med_render(AppState *st);
-int  elder_med_pending_count(void);
-
-void elder_family_init(void);
-void elder_family_shutdown(void);
-void elder_family_reload(void);
-void elder_family_open_sos_tab(void);
-void elder_family_tick(AppState *st);
-void elder_family_handle_event(AppState *st, const TouchEvent *ev);
-void elder_family_render(AppState *st);
-int  elder_family_unread_count(void);
-void elder_family_bg_tick(AppState *st);
-void elder_family_voice_emergency_tick(AppState *st);
-int  elder_family_checked_in_today(char *out, size_t cap);
-
-void elder_news_init(void);
-void elder_news_shutdown(void);
-void elder_news_reload(void);
-void elder_news_tick(AppState *st);
-void elder_news_handle_event(AppState *st, const TouchEvent *ev);
-void elder_news_render(AppState *st);
-
-void elder_memoir_init(void);
-void elder_memoir_shutdown(void);
-void elder_memoir_reload(void);
-void elder_memoir_tick(AppState *st);
-void elder_memoir_handle_event(AppState *st, const TouchEvent *ev);
-void elder_memoir_render(AppState *st);
-
-void elder_brain_init(void);
-void elder_brain_shutdown(void);
-void elder_brain_handle_event(AppState *st, const TouchEvent *ev);
-void elder_brain_render(AppState *st);
 
 /* 20. Wi-Fi Settings (paginated scan + on-screen full keyboard) */
 void wifi_app_init(void);
@@ -389,6 +335,7 @@ void pet_reset_all(void);
 const char *pet_get_name(void);
 int  pet_get_level(void);
 const char *pet_get_title(void);
+void pet_float_tick(AppState *st);
 void pet_float_draw(AppState *st);
 int  pet_float_handle_touch(AppState *st, const TouchEvent *ev);
 #ifdef ZB_PREVIEW
@@ -404,6 +351,8 @@ void hub_render(AppState *st);
 
 /* 23. Game Island (8 mini-games including 6 built-in kids games) */
 void game_island_init(void);
+void game_island_on_leave(void);
+int  game_island_consume_play(AppState *st);
 void game_island_tick(AppState *st);
 void game_island_handle_event(AppState *st, const TouchEvent *ev);
 void game_island_render(AppState *st);

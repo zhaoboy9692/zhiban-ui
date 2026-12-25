@@ -152,7 +152,14 @@ void settings_init(void) {
 }
 
 void settings_shutdown(void) {}
-int settings_get_vol(void) { return read_vol(); }
+void settings_on_leave(void) {
+    g_parent_unlocked = 0;
+    g_sub = 0;
+    g_confirm_act = 0;
+    g_pm_action = 0;
+    g_pm_target_limit = -1;
+}
+int settings_get_vol(void) { return g_vol; }
 void settings_set_vol(int v) { set_vol(v); }
 int settings_get_autostart(void) { return g_autostart; }
 void settings_set_autostart(int enable) { toggle_autostart(enable ? 1 : 0); }
@@ -163,7 +170,7 @@ static void draw_settings_topbar(const AppState *st, const char *title, int show
     gfx_fill_rect(0, 73, 800, 2, kt->topbar_line);
     Rect b_back = {18, 14, 108, 46};
     gfx_fill_round_rect(b_back.x, b_back.y, b_back.w, b_back.h, 23, kt->back_btn);
-    gfx_draw_text_centered(b_back, "‹ 返回", 20, rgb565(255, 255, 255));
+    gfx_draw_text_centered(b_back, "< 返回", 20, rgb565(255, 255, 255));
     gfx_draw_text_centered((Rect){180, 14, 440, 46}, title, 28, kt->title_ink);
     if (show_theme_pill) {
         Rect tp = {594, 14, 188, 46};
@@ -225,7 +232,9 @@ static void render_grid_home(AppState *st) {
             gfx_fill_circle(r.x + r.w / 2, r.y + 52, 30, cols[i]);
         }
         gfx_draw_text_centered((Rect){r.x + 8, r.y + 96, r.w - 16, 32}, titles[i], 23, kt->title_ink);
+        gfx_set_clip(r.x + 8, r.y + 128, r.w - 16, 28);
         gfx_draw_text_centered((Rect){r.x + 8, r.y + 130, r.w - 16, 24}, subs[i], 14, kt->sub_ink);
+        gfx_reset_clip();
     }
 }
 
@@ -279,8 +288,8 @@ static void render_sub_display(AppState *st) {
     gfx_draw_text_centered((Rect){34, y1 + 46, 76, 48}, "－", 22, kt->title_ink);
     gfx_fill_round_rect(20 + col_w - 90, y1 + 46, 76, 48, 16, kt->key_fn_bg);
     gfx_draw_text_centered((Rect){20 + col_w - 90, y1 + 46, 76, 48}, "＋", 22, kt->title_ink);
-    gfx_fill_round_rect(124, y1 + 66, col_w - 228, 10, 5, rgb565(234, 238, 242));
-    gfx_fill_round_rect(124, y1 + 66, ((col_w - 228) * st->brightness) / 900, 10, 5, rgb565(255, 176, 48));
+    gfx_fill_round_rect(124, y1 + 66, col_w - 208, 10, 5, rgb565(234, 238, 242));
+    gfx_fill_round_rect(124, y1 + 66, ((col_w - 208) * st->brightness) / 900, 10, 5, rgb565(255, 176, 48));
 
     gfx_fill_round_rect(x2, y1, col_w, 108, 20, rgb565(255, 255, 255));
     gfx_stroke_round_rect(x2, y1, col_w, 108, 20, 1, kt->card_border);
@@ -452,7 +461,9 @@ static void render_sub_app(AppState *st) {
 
     char wb[64];
     snprintf(wb, sizeof(wb), "当前 Wi-Fi：%s", (ssid && ssid[0]) ? ssid : "未连接");
+    gfx_set_clip(384, 244, 360, 34);
     gfx_draw_text(384, 248, wb, 17, kt->accent);
+    gfx_reset_clip();
 
     gfx_draw_text_bold(384, 290, "手机工作台支持：", 18, kt->title_ink);
     gfx_draw_text(384, 324, "· 查看宝宝今日 / 累计学习报告", 16, kt->sub_ink);
@@ -588,8 +599,8 @@ void settings_handle_event(AppState *st, const TouchEvent *ev) {
         for (int i = 0; i < 6; i++) {
             if (rect_contains(grid_card_rect(i), ev->x, ev->y)) {
                 if (i == 0) {
-                    st->screen = SCREEN_WIFI;
                     wifi_app_on_enter(st);
+                    st->screen = SCREEN_WIFI;
                 } else if (i == 1) {
                     st->screen = SCREEN_WAKEUP;
                 } else if (i == 2) g_sub = 1;

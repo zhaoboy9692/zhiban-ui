@@ -1,5 +1,4 @@
 #include "apps.h"
-#include "elder_common.h"
 #include "net_http.h"
 
 #include <arpa/inet.h>
@@ -42,6 +41,8 @@ typedef struct {
     char path[320];     /* playable path (.mpg or .rgb565 or original .mp4) */
     char src_path[320]; /* original .mp4/.mpg path for matching & conversion */
     VideoKind kind;
+    dev_t dev;
+    ino_t ino;
 } VideoItem;
 
 static uint16_t g_frame[VID_MAX_W * VID_MAX_H];
@@ -135,9 +136,17 @@ static void *aud_writer_thread(void *arg) {
 
         size_t off = 0;
         while (off < take && !g_aud_stop && g_aud_fd >= 0) {
+            struct pollfd pfd = {g_aud_fd, POLLOUT, 0};
+            int pr = poll(&pfd, 1, 80);
+            if (pr == 0) continue;
+            if (pr < 0) {
+                if (errno == EINTR) continue;
+                break;
+            }
+            if (pfd.revents & (POLLERR | POLLHUP | POLLNVAL)) break;
             ssize_t w = write(g_aud_fd, chunk + off, take - off);
             if (w > 0) off += (size_t)w;
-            else if (w < 0 && errno == EINTR) continue;
+            else if (w < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)) continue;
             else break;
         }
     }
@@ -150,18 +159,30 @@ static void stop_video_audio(void) {
     pthread_cond_broadcast(&g_aud_cond);
     pthread_mutex_unlock(&g_aud_mu);
 
-    if (g_aud_fd >= 0) {
-        close(g_aud_fd);
-        g_aud_fd = -1;
+    /* 先停子进程再 join 写线程，最后关 fd，彻底消除写 fd 竞态与死等 */
+    if (g_aud_pid > 0) {
+        kill(g_aud_pid, SIGTERM);
     }
     if (g_aud_th_valid) {
         pthread_join(g_aud_th, NULL);
         g_aud_th_valid = 0;
     }
+    if (g_aud_fd >= 0) {
+        close(g_aud_fd);
+        g_aud_fd = -1;
+    }
     if (g_aud_pid > 0) {
-        kill(g_aud_pid, SIGTERM);
+        pid_t pid = g_aud_pid;
         int ws = 0;
-        waitpid(g_aud_pid, &ws, 0);
+        int reaped = 0;
+        for (int i = 0; i < 8; i++) {
+            if (waitpid(pid, &ws, WNOHANG) > 0) { reaped = 1; break; }
+            usleep(50000);
+        }
+        if (!reaped) {
+            kill(pid, SIGKILL);
+            waitpid(pid, &ws, 0);
+        }
         g_aud_pid = -1;
     }
     pthread_mutex_lock(&g_aud_mu);
@@ -209,6 +230,10 @@ static void start_video_audio(int sr) {
 
     g_aud_pid = pid;
     g_aud_fd = pfd[1];
+    {
+        int fl = fcntl(g_aud_fd, F_GETFL, 0);
+        if (fl >= 0) fcntl(g_aud_fd, F_SETFL, fl | O_NONBLOCK);
+    }
     g_aud_sr = sr;
     g_aud_stop = 0;
     pthread_mutex_lock(&g_aud_mu);
@@ -325,9 +350,12 @@ static void close_local_file(void) {
     g_frame_ready = 0;
 }
 
-static int has_video_src(const char *path) {
+static int has_video_src(const char *path, dev_t dev, ino_t ino) {
     for (int i = 0; i < g_video_count; i++) {
-        if (strcmp(g_videos[i].src_path, path) == 0 || strcmp(g_videos[i].path, path) == 0) {
+        if (strcasecmp(g_videos[i].src_path, path) == 0 || strcasecmp(g_videos[i].path, path) == 0) {
+            return 1;
+        }
+        if (ino != 0 && g_videos[i].ino == ino && g_videos[i].dev == dev) {
             return 1;
         }
     }
@@ -338,7 +366,15 @@ static void add_video_entry(const char *dir, const char *fname, VideoKind kind) 
     if (g_video_count >= MAX_VIDEOS) return;
     char full[320];
     snprintf(full, sizeof(full), "%s/%s", dir, fname);
-    if (has_video_src(full)) return;
+    struct stat st_src;
+    dev_t dev = 0;
+    ino_t ino = 0;
+    if (stat(full, &st_src) == 0) {
+        if (!S_ISREG(st_src.st_mode)) return;
+        dev = st_src.st_dev;
+        ino = st_src.st_ino;
+    }
+    if (has_video_src(full, dev, ino)) return;
 
     const char *dot = strrchr(fname, '.');
     int stem_len = dot ? (int)(dot - fname) : (int)strlen(fname);
@@ -347,6 +383,8 @@ static void add_video_entry(const char *dir, const char *fname, VideoKind kind) 
     VideoItem it;
     memset(&it, 0, sizeof(it));
     snprintf(it.src_path, sizeof(it.src_path), "%s", full);
+    it.dev = dev;
+    it.ino = ino;
 
     if (kind == VK_MP4_PENDING) {
         /* Check if cached .zb_mpg/<stem>.mpg already exists */
@@ -378,13 +416,13 @@ static void scan_videos(void) {
     }
 
     g_video_count = 0;
-    const char *dirs[6] = {
-        "/mnt/card/Movies", "/mnt/card/videos", "/mnt/card/DCIM",
+    const char *dirs[7] = {
+        "/mnt/card/Movies", "/mnt/card/Videos", "/mnt/card/videos", "/mnt/card/DCIM",
         "/mnt/udisk/videos", "/mnt/card", "/mnt/udisk"
     };
 
     /* Pass 1: .mpg / .mpeg & .mp4/.mov/.mkv/.avi (with cached .zb_mpg preferred) */
-    for (int di = 0; di < 6; di++) {
+    for (int di = 0; di < 7; di++) {
         DIR *d = opendir(dirs[di]);
         if (!d) continue;
         struct dirent *ent;
@@ -403,7 +441,7 @@ static void scan_videos(void) {
     }
 
     /* Pass 2: legacy .rgb565 */
-    for (int di = 0; di < 6; di++) {
+    for (int di = 0; di < 7; di++) {
         DIR *d = opendir(dirs[di]);
         if (!d) continue;
         struct dirent *ent;
@@ -428,24 +466,114 @@ static void scan_videos(void) {
     if (g_video_idx >= g_video_count) g_video_idx = 0;
 }
 
+static void video_get_studio_url(char *out, size_t cap) {
+    if (!out || cap == 0) return;
+    out[0] = '\0';
+    FILE *f = fopen("/mnt/udisk/studio.conf", "r");
+    if (!f) return;
+    char line[192];
+    while (fgets(line, sizeof(line), f)) {
+        if (strncmp(line, "STUDIO_URL=", 11) == 0) {
+            char *v = line + 11;
+            char *nl = strpbrk(v, "\r\n \t");
+            if (nl) *nl = '\0';
+            if (strncmp(v, "http://", 7) == 0) {
+                size_t l = strlen(v);
+                while (l > 0 && v[l - 1] == '/') v[--l] = '\0';
+                snprintf(out, cap, "%s", v);
+            }
+        }
+    }
+    fclose(f);
+}
+
+static int video_hex_val(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+static size_t video_put_utf8(char *dst, size_t j, size_t cap, uint32_t cp) {
+    if (cp < 0x80) {
+        if (j + 1 < cap) dst[j++] = (char)cp;
+    } else if (cp < 0x800) {
+        if (j + 2 < cap) {
+            dst[j++] = (char)(0xC0 | (cp >> 6));
+            dst[j++] = (char)(0x80 | (cp & 0x3F));
+        }
+    } else if (cp < 0x10000) {
+        if (j + 3 < cap) {
+            dst[j++] = (char)(0xE0 | (cp >> 12));
+            dst[j++] = (char)(0x80 | ((cp >> 6) & 0x3F));
+            dst[j++] = (char)(0x80 | (cp & 0x3F));
+        }
+    }
+    return j;
+}
+
+static int video_json_str(const char *json, const char *key, char *out, size_t cap) {
+    if (!json || !key || !out || cap == 0) return -1;
+    out[0] = '\0';
+    char pat[48];
+    snprintf(pat, sizeof(pat), "\"%s\"", key);
+    const char *p = strstr(json, pat);
+    if (!p) return -1;
+    p = strchr(p + strlen(pat), ':');
+    if (!p) return -1;
+    p++;
+    while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+    if (*p != '"') return -1;
+    p++;
+    size_t j = 0;
+    while (*p && *p != '"') {
+        if (*p == '\\' && p[1]) {
+            p++;
+            if (*p == 'n') { if (j + 1 < cap) out[j++] = ' '; }
+            else if (*p == 'u' && p[1] && p[2] && p[3] && p[4]) {
+                int a = video_hex_val(p[1]), b = video_hex_val(p[2]),
+                    c = video_hex_val(p[3]), d = video_hex_val(p[4]);
+                if (a >= 0 && b >= 0 && c >= 0 && d >= 0) {
+                    uint32_t cp = (uint32_t)((a << 12) | (b << 8) | (c << 4) | d);
+                    j = video_put_utf8(out, j, cap, cp);
+                    p += 4;
+                }
+            } else {
+                if (j + 1 < cap) out[j++] = *p;
+            }
+        } else {
+            if (j + 1 < cap) out[j++] = *p;
+        }
+        p++;
+    }
+    out[j] = '\0';
+    return 0;
+}
+
 static void *convert_worker(void *arg) {
     char *src = (char *)arg;
     char studio[128];
-    elder_get_studio_url(studio, sizeof(studio));
+    video_get_studio_url(studio, sizeof(studio));
 
     char mpg_out[320] = "";
     char err_s[160] = "";
     if (!studio[0]) {
         snprintf(err_s, sizeof(err_s), "未连接电脑端 Studio (3001)，无法自动转码 MP4");
     } else {
-        char url[192], body[384], resp[1024];
+        char url[192], esc_src[448], body[512], resp[1024];
+        size_t ej = 0;
+        for (size_t i = 0; src[i] && ej + 2 < sizeof(esc_src); i++) {
+            if (src[i] == '"' || src[i] == '\\') esc_src[ej++] = '\\';
+            esc_src[ej++] = src[i];
+        }
+        esc_src[ej] = '\0';
         snprintf(url, sizeof(url), "%s/api/video/convert_remote", studio);
-        snprintf(body, sizeof(body), "{\"path\":\"%s\"}", src);
+        snprintf(body, sizeof(body), "{\"path\":\"%s\"}", esc_src);
         int code = http_post(url, NULL, body, resp, sizeof(resp));
         if (code == 200 && (strstr(resp, "\"ok\":true") || strstr(resp, "\"ok\": true"))) {
-            elder_json_str(resp, "mpg_path", mpg_out, sizeof(mpg_out));
+            video_json_str(resp, "mpg_path", mpg_out, sizeof(mpg_out));
         } else {
-            elder_json_str(resp, "error", err_s, sizeof(err_s));
+            video_json_str(resp, "error", err_s, sizeof(err_s));
             if (!err_s[0]) snprintf(err_s, sizeof(err_s), "转码失败 (HTTP %d)", code);
         }
     }
@@ -530,7 +658,15 @@ static void open_video_index(int idx) {
         g_mpg_time = 0.0;
         int w = plm_get_width(plm);
         int h = plm_get_height(plm);
-        if (w > 0 && w <= VID_MAX_W && h > 0 && h <= VID_MAX_H) {
+        if (w > VID_MAX_W || h > VID_MAX_H) {
+            plm_destroy(plm);
+            g_plm = NULL;
+            stop_video_audio();
+            snprintf(g_status_msg, sizeof(g_status_msg),
+                     "分辨率 %dx%d 超出 480x272，请在电脑 Studio 转码后播放", w, h);
+            return;
+        }
+        if (w > 0 && h > 0) {
             g_vid_w = w;
             g_vid_h = h;
         }
@@ -587,8 +723,11 @@ static void close_tcp_server(void) {
 }
 
 void video_pause_if_playing(void) {
+    g_fullscreen = 0;
+    close_tcp_server();
     if (g_plm || g_aud_th_valid) {
         g_playing = 0;
+        if (g_plm) plm_set_audio_enabled(g_plm, 0);
         stop_video_audio();
     }
 }
@@ -771,13 +910,17 @@ void video_handle_event(AppState *st, const TouchEvent *ev) {
         if (g_playing) {
             if (g_mode == 1 && g_plm) {
                 int sr = plm_get_samplerate(g_plm);
-                if (sr >= 8000 && sr <= 48000) start_video_audio(sr);
+                if (sr >= 8000 && sr <= 48000) {
+                    plm_set_audio_enabled(g_plm, 1);
+                    start_video_audio(sr);
+                }
             } else if (g_mode == 1 && !g_plm && g_video_count > 0 &&
                        g_videos[g_video_idx].kind == VK_MP4_PENDING) {
                 start_convert_async(g_videos[g_video_idx].src_path);
             }
             g_last_dec_ms = st->now_ms;
         } else {
+            if (g_plm) plm_set_audio_enabled(g_plm, 0);
             stop_video_audio();
         }
         st->need_redraw = 1;
@@ -966,26 +1109,29 @@ void video_render(AppState *st) {
     } else {
         gfx_fill_rect(vp.x, vp.y, vp.w, vp.h, rgb565(16, 17, 20));
         uint16_t on_dark = rgb565(246, 243, 238);
+        gfx_set_clip(vp.x + 16, vp.y + 40, vp.w - 32, vp.h - 46);
         if (g_mode == 1 && g_video_count > 0) {
-            gfx_draw_text_bold(vp.x + 24, vp.y + 52, g_vid_name, 22, on_dark);
-            gfx_draw_text(vp.x + 24, vp.y + 98,
-                          g_status_msg[0] ? g_status_msg : "点「播放」自动通过电脑 Studio 转码为流畅有声视频",
-                          16, rgb565(220, 215, 205));
-            gfx_draw_text(vp.x + 24, vp.y + 132,
-                          "转码后会缓存在 TF 卡 .zb_mpg 目录，以后脱机也能直接带声音播放",
-                          14, rgb565(155, 162, 175));
+            gfx_draw_text_bold(vp.x + 20, vp.y + 48, g_vid_name, 20, on_dark);
+            const char *m1 = g_status_msg[0] ? g_status_msg : "点「播放」通过电脑 Studio 转码有声视频";
+            gfx_draw_text_page((Rect){vp.x + 20, vp.y + 88, vp.w - 40, 62},
+                               m1, (int)strlen(m1), 0, 15, 4, rgb565(220, 215, 205));
+            const char *m2 = "转码后缓存在 TF 卡 .zb_mpg，离线也可直接播放";
+            gfx_draw_text_page((Rect){vp.x + 20, vp.y + 156, vp.w - 40, 56},
+                               m2, (int)strlen(m2), 0, 13, 4, rgb565(155, 162, 175));
         } else if (g_mode == 1) {
-            gfx_draw_text(vp.x + 24, vp.y + 52, "未扫描到视频文件", 22, on_dark);
-            gfx_draw_text(vp.x + 24, vp.y + 96,
-                          "请把 .mp4/.mpg 放入 TF 卡 Movies 目录，或在 Studio (3001) 上传",
-                          14, rgb565(180, 176, 170));
+            gfx_draw_text_bold(vp.x + 20, vp.y + 52, "未扫描到视频文件", 20, on_dark);
+            const char *m3 = "请将 .mp4/.mpg 放入 TF 卡 Movies 目录，或在 Studio(3001) 上传";
+            gfx_draw_text_page((Rect){vp.x + 20, vp.y + 92, vp.w - 40, 80},
+                               m3, (int)strlen(m3), 0, 14, 4, rgb565(180, 176, 170));
         } else {
             char line[96];
             snprintf(line, sizeof(line), "等待推流：tcp %s:9000",
                      st->ip_addr[0] ? st->ip_addr : "设备IP");
-            gfx_draw_text(vp.x + 24, vp.y + 52, "已就绪，等待局域网投屏", 22, on_dark);
-            gfx_draw_text(vp.x + 24, vp.y + 92, line, 14, rgb565(180, 176, 170));
+            gfx_draw_text_bold(vp.x + 20, vp.y + 52, "已就绪，等待局域网投屏", 20, on_dark);
+            gfx_draw_text_page((Rect){vp.x + 20, vp.y + 92, vp.w - 40, 60},
+                               line, (int)strlen(line), 0, 14, 4, rgb565(180, 176, 170));
         }
+        gfx_reset_clip();
     }
 
     /* Overlay HUD */
@@ -1002,7 +1148,9 @@ void video_render(AppState *st) {
                  g_client_fd >= 0 ? "已连接" : "监听9000", g_net_frames, g_fps_val);
     }
     gfx_fill_round_rect_alpha(vp.x + 8, vp.y + 8, vp.w - 16, 28, 14, rgb565(10, 12, 16), 150);
+    gfx_set_clip(vp.x + 14, vp.y + 8, vp.w - 28, 28);
     gfx_draw_text(vp.x + 18, vp.y + 12, hud, 13, rgb565(246, 243, 238));
+    gfx_reset_clip();
 
     /* Interactive Seek Bar (local mode) */
     if (g_mode == 1 && ((g_plm && g_mpg_dur > 0.1) || (g_vid_file && g_vid_total_frames > 0))) {

@@ -10,6 +10,8 @@
 #include <string.h>
 #include <unistd.h>
 
+extern int gfx_scale_font_px(int px);
+
 #define MAX_BOOKS 16
 #define MAX_PAGES 512
 #define BOOK_MAX_BYTES (512 * 1024)
@@ -69,6 +71,8 @@ static int g_theme = 0; /* 0=sepia, 1=day, 2=night */
 
 static int g_layout_w = 0;
 static int g_layout_h = 0;
+static int g_layout_aw = 0;
+static int g_layout_ah = 0;
 static int g_layout_font = -1;
 
 void ebook_tts_stop(void);
@@ -85,13 +89,15 @@ static void free_current_text(void) {
 static void scan_books(void) {
     g_book_count = 0;
 
-    /* Scan user books FIRST so custom uploads appear first */
+    /* 扫描用户图书，为内置 2 本示例书预留空间并过滤 macOS ._* 隐藏文件 */
     const char *dirs[3] = {"/mnt/udisk/books", "/mnt/card/books", "/mnt/card"};
+    int max_user = MAX_BOOKS - 2;
     for (int di = 0; di < 3; di++) {
         DIR *d = opendir(dirs[di]);
         if (!d) continue;
         struct dirent *ent;
-        while ((ent = readdir(d)) != NULL && g_book_count < MAX_BOOKS) {
+        while ((ent = readdir(d)) != NULL && g_book_count < max_user) {
+            if (ent->d_name[0] == '.') continue;
             size_t n = strlen(ent->d_name);
             if (n > 4 && strcasecmp(ent->d_name + n - 4, ".txt") == 0) {
                 snprintf(g_books[g_book_count].title, 64, "%.*s", (int)(n - 4 > 60 ? 60 : n - 4), ent->d_name);
@@ -118,9 +124,35 @@ static void scan_books(void) {
     if (g_book_idx >= g_book_count) g_book_idx = 0;
 }
 
+static size_t trim_utf8_tail(const char *buf, size_t len) {
+    if (len == 0) return 0;
+    size_t i = len;
+    /* 回退末尾连续的 UTF-8 续字节 (10xxxxxx) */
+    while (i > 0 && ((uint8_t)buf[i - 1] & 0xC0) == 0x80) i--;
+    if (i == 0) return 0;
+    uint8_t lead = (uint8_t)buf[i - 1];
+    size_t expected = 1;
+    if ((lead & 0x80) == 0) expected = 1;
+    else if ((lead & 0xE0) == 0xC0) expected = 2;
+    else if ((lead & 0xF0) == 0xE0) expected = 3;
+    else if ((lead & 0xF8) == 0xF0) expected = 4;
+    else return i - 1;
+    if (len - (i - 1) < expected) return i - 1;
+    return len;
+}
+
 static void load_book(int idx) {
-    if (idx < 0 || idx >= g_book_count) idx = 0;
     ebook_tts_stop();
+    if (g_book_count <= 0) {
+        free_current_text();
+        g_text = (char *)"暂无可读图书";
+        g_text_len = (int)strlen(g_text);
+        g_text_owned = 0;
+        g_cur_page = 0;
+        g_layout_w = 0;
+        return;
+    }
+    if (idx < 0 || idx >= g_book_count) idx = 0;
     g_book_idx = idx;
     free_current_text();
     g_cur_page = 0;
@@ -144,22 +176,37 @@ static void load_book(int idx) {
     fseek(f, 0, SEEK_END);
     long sz = ftell(f);
     fseek(f, 0, SEEK_SET);
+    int truncated = 0;
     if (sz <= 0) sz = 0;
-    if (sz > BOOK_MAX_BYTES) sz = BOOK_MAX_BYTES;
-    g_text = (char *)malloc((size_t)sz + 1);
-    if (g_text) {
-        size_t rd = fread(g_text, 1, (size_t)sz, f);
-        g_text[rd] = '\0';
-        g_text_len = (int)rd;
-        g_text_owned = 1;
-        /* Skip UTF-8 BOM */
-        if (g_text_len >= 3 && (uint8_t)g_text[0] == 0xEF &&
-            (uint8_t)g_text[1] == 0xBB && (uint8_t)g_text[2] == 0xBF) {
-            memmove(g_text, g_text + 3, (size_t)(g_text_len - 2));
-            g_text_len -= 3;
-        }
+    if (sz > BOOK_MAX_BYTES) { sz = BOOK_MAX_BYTES; truncated = 1; }
+    char *buf = (char *)malloc((size_t)sz + 1);
+    if (!buf) {
+        fclose(f);
+        g_text = (char *)"内存不足，无法加载该图书文件";
+        g_text_len = (int)strlen(g_text);
+        g_text_owned = 0;
+        return;
     }
+    size_t rd = fread(buf, 1, (size_t)sz, f);
     fclose(f);
+    if (truncated) rd = trim_utf8_tail(buf, rd);
+    buf[rd] = '\0';
+    if (rd == 0) {
+        free(buf);
+        g_text = (char *)"图书文件为空";
+        g_text_len = (int)strlen(g_text);
+        g_text_owned = 0;
+        return;
+    }
+    g_text = buf;
+    g_text_len = (int)rd;
+    g_text_owned = 1;
+    /* Skip UTF-8 BOM */
+    if (g_text_len >= 3 && (uint8_t)g_text[0] == 0xEF &&
+        (uint8_t)g_text[1] == 0xBB && (uint8_t)g_text[2] == 0xBF) {
+        memmove(g_text, g_text + 3, (size_t)(g_text_len - 2));
+        g_text_len -= 3;
+    }
 }
 
 void ebook_open_file(const char *path) {
@@ -179,22 +226,32 @@ void ebook_open_file(const char *path) {
     load_book(slot);
 }
 
-static int measure_char_adv(uint32_t cp, int px) {
-    if (cp < 0x80) {
-        char buf[2] = {(char)cp, '\0'};
-        int w = gfx_measure_text(buf, px);
-        return w > 0 ? w : px / 2;
+static int measure_char_adv(const char *cur, const char *next, uint32_t cp, int px, int spx) {
+    char buf[8];
+    if (cp == '\t') {
+        buf[0] = ' ';
+        buf[1] = '\0';
+    } else {
+        size_t n = (size_t)(next - cur);
+        if (n == 0 || n >= sizeof(buf)) return spx / 2;
+        memcpy(buf, cur, n);
+        buf[n] = '\0';
     }
-    return px;
+    int w = gfx_measure_text(buf, px);
+    return w > 0 ? w : (spx / 2);
 }
 
 static void paginate_if_needed(Rect area, int px, int spacing) {
     int w = gfx_width(), h = gfx_height();
-    if (g_layout_w == w && g_layout_h == h && g_layout_font == px && g_page_count > 0) {
+    if (g_layout_w == w && g_layout_h == h &&
+        g_layout_aw == area.w && g_layout_ah == area.h &&
+        g_layout_font == px && g_page_count > 0) {
         return;
     }
     g_layout_w = w;
     g_layout_h = h;
+    g_layout_aw = area.w;
+    g_layout_ah = area.h;
     g_layout_font = px;
     g_page_count = 0;
 
@@ -205,7 +262,10 @@ static void paginate_if_needed(Rect area, int px, int spacing) {
         return;
     }
 
-    int line_h = px + spacing;
+    /* 使用 gfx_scale_font_px(px) 与 gfx_measure_text，确保分页测量与 gfx_draw_text_page 100% 同源 */
+    int spx = gfx_scale_font_px(px);
+    if (spx <= 0) spx = px;
+    int line_h = spx + spacing;
     int offset = 0;
     while (offset < g_text_len && g_page_count < MAX_PAGES) {
         g_page_offsets[g_page_count++] = offset;
@@ -217,7 +277,7 @@ static void paginate_if_needed(Rect area, int px, int spacing) {
         int max_y = area.y + area.h;
 
         while (p < end) {
-            if (cy + px > max_y) break;
+            if (cy + spx > max_y) break;
             const char *cur = p;
             uint32_t cp = utf8_next(&p, end);
             if (!cp) break;
@@ -227,8 +287,7 @@ static void paginate_if_needed(Rect area, int px, int spacing) {
                 cy += line_h;
                 continue;
             }
-            if (cp == '\t') cp = ' ';
-            int adv = measure_char_adv(cp, px);
+            int adv = measure_char_adv(cur, p, cp, px, spx);
             if (cx + adv > max_x && cx > area.x) {
                 p = cur;
                 cx = area.x;
@@ -265,6 +324,8 @@ static volatile int g_tts_start_page = 0;
 static char g_tts_msg[64] = "";
 static uint64_t g_tts_ui_ms = 0;
 static char g_tts_studio[160] = ""; /* 电脑端朗读服务，如 http://192.168.31.10:3001 */
+static pthread_t g_tts_thread;
+static int g_tts_thread_alive = 0;
 
 static int tts_gen_ok(int gen) { return g_tts_gen == gen; }
 
@@ -332,7 +393,9 @@ static void *tts_prefetch_thread(void *arg) {
     if (tts_gen_ok(pa->gen)) {
         char url[480], cache[128];
         tts_make_request(pa->text, (int)strlen(pa->text), NULL, url, sizeof(url), cache, sizeof(cache));
-        sound_fx_fetch_mp3(url, cache);
+        if (access(cache, R_OK) != 0) {
+            sound_fx_fetch_mp3(url, cache);
+        }
     }
     free(pa);
     return NULL;
@@ -341,6 +404,10 @@ static void *tts_prefetch_thread(void *arg) {
 /* 预取下一句，让用户基本感觉不到换句的空隙 */
 static void tts_prefetch_next(int gen, const char *text, int len) {
     if (!text || len <= 0 || len > (int)sizeof(((TtsPrefetchArg *)0)->text) - 1) return;
+    char url[480], cache[128];
+    tts_make_request(text, len, NULL, url, sizeof(url), cache, sizeof(cache));
+    if (access(cache, R_OK) == 0) return; /* 本地已缓存，跳过预取线程 */
+
     TtsPrefetchArg *pa = (TtsPrefetchArg *)calloc(1, sizeof(TtsPrefetchArg));
     if (!pa) return;
     memcpy(pa->text, text, (size_t)len);
@@ -359,16 +426,31 @@ static void tts_prefetch_next(int gen, const char *text, int len) {
 
 static void tts_urlenc(const char *s, int len, char *dst, size_t cap) {
     static const char hex[] = "0123456789ABCDEF";
+    if (!cap) return;
     size_t j = 0;
-    for (int i = 0; i < len && j + 4 < cap; i++) {
-        unsigned char c = (unsigned char)s[i];
-        if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
-            c == '-' || c == '_' || c == '.') {
-            dst[j++] = (char)c;
-        } else {
-            dst[j++] = '%';
-            dst[j++] = hex[(c >> 4) & 0xF];
-            dst[j++] = hex[c & 0xF];
+    const char *p = s ? s : "";
+    const char *end = p + (len > 0 ? len : 0);
+    while (p < end) {
+        const char *cur = p;
+        utf8_next(&p, end);
+        size_t clen = (size_t)(p - cur);
+        size_t need = 0;
+        for (size_t k = 0; k < clen; k++) {
+            unsigned char c = (unsigned char)cur[k];
+            need += ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                     (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.') ? 1 : 3;
+        }
+        if (j + need >= cap) break;
+        for (size_t k = 0; k < clen; k++) {
+            unsigned char c = (unsigned char)cur[k];
+            if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+                c == '-' || c == '_' || c == '.') {
+                dst[j++] = (char)c;
+            } else {
+                dst[j++] = '%';
+                dst[j++] = hex[(c >> 4) & 0xF];
+                dst[j++] = hex[c & 0xF];
+            }
         }
     }
     dst[j] = '\0';
@@ -417,32 +499,38 @@ static int tts_chunks_for_page(int page, int *offs, int *lens, int max) {
     return n;
 }
 
-/* Plays one sentence and returns 0 when the session must abort */
+/* 返回: 1=播完 0=中止 2=已暂停 -1=网络/解码失败 */
 static int tts_play_chunk(int gen, const char *text, int len) {
     char url[480], cache[128];
     tts_make_request(text, len, NULL, url, sizeof(url), cache, sizeof(cache));
 
-    for (int i = 0; i < 40; i++) {
-        if (!tts_gen_ok(gen)) return 0;
+    for (int i = 0; i < 80; i++) {
+        if (!tts_gen_ok(gen) || voice_hud_is_session_busy()) return 0;
+        if (g_tts_state == TTS_PAUSED) return 2;
         if (!sound_fx_is_busy()) break;
-        usleep(100000);
+        usleep(40000);
     }
-    if (!tts_gen_ok(gen)) return 0;
+    if (!tts_gen_ok(gen) || voice_hud_is_session_busy()) return 0;
+    if (g_tts_state == TTS_PAUSED) return 2;
 
     sound_fx_play_mp3_url(url, cache);
 
     int saw_busy = 0;
-    for (int i = 0; i < 500; i++) {
-        usleep(100000);
-        if (!tts_gen_ok(gen)) return 0;
-        if (voice_hud_is_session_busy()) return 0;
+    for (int i = 0; i < 1200; i++) {
+        usleep(40000);
+        if (!tts_gen_ok(gen) || voice_hud_is_session_busy()) return 0;
+        if (g_tts_state == TTS_PAUSED) return 2;
         if (sound_fx_is_busy()) {
             saw_busy = 1;
         } else if (saw_busy) {
-            usleep(120000);
+            if (sound_fx_last_failed()) return -1;
+            usleep(80000);
+            if (!tts_gen_ok(gen) || voice_hud_is_session_busy()) return 0;
+            if (g_tts_state == TTS_PAUSED) return 2;
             return 1;
-        } else if (i >= 25) {
-            return 1; /* download failed, skip this sentence */
+        } else {
+            if (sound_fx_last_failed()) return -1;
+            if (i >= 65) return -1; /* ~2.6s 无响应判下载失败 */
         }
     }
     return 1;
@@ -454,10 +542,12 @@ static void *tts_worker(void *arg) {
     int offs[TTS_MAX_CHUNKS], lens[TTS_MAX_CHUNKS];
     int total = tts_chunks_for_page(page, offs, lens, TTS_MAX_CHUNKS);
     int idx = 0;
+    int fail_streak = 0;
+    int aborted_by_net = 0;
 
     while (tts_gen_ok(gen)) {
         if (g_tts_state == TTS_PAUSED) {
-            usleep(120000);
+            usleep(40000);
             continue;
         }
         if (g_tts_state != TTS_READING) break;
@@ -482,7 +572,18 @@ static void *tts_worker(void *arg) {
                 tts_prefetch_next(gen, g_text + noffs[0], nlens[0]);
             }
         }
-        if (!tts_play_chunk(gen, g_text + offs[idx], lens[idx])) break;
+        int rc = tts_play_chunk(gen, g_text + offs[idx], lens[idx]);
+        if (rc == 2) continue; /* 暂停后停留在当前句，恢复后重读 */
+        if (rc == 0) break;
+        if (rc == -1) {
+            fail_streak++;
+            if (fail_streak >= 2) {
+                aborted_by_net = 1;
+                break;
+            }
+        } else {
+            fail_streak = 0;
+        }
         idx++;
     }
 
@@ -490,7 +591,8 @@ static void *tts_worker(void *arg) {
         g_tts_state = TTS_OFF;
         g_tts_chunk = 0;
         g_tts_chunk_total = 0;
-        snprintf(g_tts_msg, sizeof(g_tts_msg), "朗读结束");
+        if (aborted_by_net) snprintf(g_tts_msg, sizeof(g_tts_msg), "请检查网络或配置 Studio");
+        else snprintf(g_tts_msg, sizeof(g_tts_msg), "朗读结束");
         g_tts_dirty = 1;
     }
     return NULL;
@@ -498,6 +600,7 @@ static void *tts_worker(void *arg) {
 
 static void ebook_tts_start(void) {
     if (!g_text || g_text_len <= 0) return;
+    ebook_tts_stop();
     tts_load_studio();
     g_tts_gen++;
     g_tts_start_page = g_cur_page;
@@ -508,30 +611,32 @@ static void ebook_tts_start(void) {
     snprintf(g_tts_msg, sizeof(g_tts_msg), "朗读中");
     g_tts_dirty = 1;
 
-    pthread_t th;
-    pthread_attr_t attr;
-    pthread_attr_init(&attr);
-    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
-    if (pthread_create(&th, &attr, tts_worker, (void *)(intptr_t)g_tts_gen) != 0) {
+    if (pthread_create(&g_tts_thread, NULL, tts_worker, (void *)(intptr_t)g_tts_gen) == 0) {
+        g_tts_thread_alive = 1;
+    } else {
         g_tts_state = TTS_OFF;
         snprintf(g_tts_msg, sizeof(g_tts_msg), "朗读启动失败");
     }
-    pthread_attr_destroy(&attr);
 }
 
 void ebook_tts_stop(void) {
-    if (g_tts_state == TTS_OFF) return;
     g_tts_gen++;
     g_tts_state = TTS_OFF;
+    sound_fx_stop();
+    if (g_tts_thread_alive) {
+        pthread_join(g_tts_thread, NULL);
+        g_tts_thread_alive = 0;
+    }
     g_tts_chunk = 0;
     g_tts_chunk_total = 0;
-    snprintf(g_tts_msg, sizeof(g_tts_msg), "");
+    g_tts_msg[0] = '\0';
     g_tts_dirty = 1;
 }
 
 static void ebook_tts_toggle(void) {
     if (g_tts_state == TTS_READING) {
         g_tts_state = TTS_PAUSED;
+        sound_fx_stop();
         snprintf(g_tts_msg, sizeof(g_tts_msg), "已暂停");
         g_tts_dirty = 1;
     } else if (g_tts_state == TTS_PAUSED) {
@@ -546,7 +651,8 @@ static void ebook_tts_toggle(void) {
 static void get_rects(Rect *text_area, Rect *btn_prev, Rect *btn_tts, Rect *btn_font,
                       Rect *btn_theme, Rect *btn_book, Rect *btn_next) {
     int w = gfx_width(), h = gfx_height();
-    *text_area = (Rect){18, TOPBAR_H + 10, w - 36, h - TOPBAR_H - 80};
+    /* 底部留足 24px 给页码/朗读状态条，彻底杜绝与正文和底部按钮重叠 */
+    *text_area = (Rect){18, TOPBAR_H + 10, w - 36, h - TOPBAR_H - 104};
     int y = h - 60;
     int gap = 10;
     int bw = (w - 28 - gap * 5) / 6;
@@ -565,8 +671,10 @@ void ebook_init(void) {
 }
 
 void ebook_reload(void) {
-    char prev_path[256];
-    snprintf(prev_path, sizeof(prev_path), "%s", g_books[g_book_idx].path);
+    char prev_path[256] = "";
+    if (g_book_count > 0 && g_book_idx >= 0 && g_book_idx < g_book_count) {
+        snprintf(prev_path, sizeof(prev_path), "%s", g_books[g_book_idx].path);
+    }
     scan_books();
     int found = 0;
     if (prev_path[0]) {
@@ -630,7 +738,7 @@ void ebook_handle_event(AppState *st, const TouchEvent *ev) {
     } else if (rect_contains(b_book, ev->x, ev->y)) {
         ebook_tts_stop();
         scan_books();
-        load_book((g_book_idx + 1) % g_book_count);
+        if (g_book_count > 0) load_book((g_book_idx + 1) % g_book_count);
         st->need_redraw = 1;
     } else if (rect_contains(text_area, ev->x, ev->y)) {
         ebook_tts_stop();
@@ -661,27 +769,25 @@ void ebook_tick(AppState *st) {
 }
 
 void ebook_render(AppState *st) {
-    uint16_t bg, fg, bar_bg, btn_bg;
+    uint16_t bg, fg, bar_bg;
     if (g_theme == 0) {
         bg = UI->bg_top;
         fg = UI->ink;
         bar_bg = bg;
-        btn_bg = UI->surface;
     } else if (g_theme == 1) {
         bg = rgb565(252, 251, 248);
         fg = UI->ink;
         bar_bg = bg;
-        btn_bg = UI->surface_alt;
     } else {
         bg = rgb565(20, 22, 26);
         fg = rgb565(226, 224, 218);
         bar_bg = bg;
-        btn_bg = rgb565(38, 42, 48);
     }
 
     gfx_clear(bg);
     char title[80];
-    snprintf(title, sizeof(title), "电子书 · %s", g_books[g_book_idx].title);
+    snprintf(title, sizeof(title), "电子书 · %s",
+             (g_book_count > 0 && g_book_idx < g_book_count) ? g_books[g_book_idx].title : "暂无图书");
     app_draw_topbar(st, title, 1);
 
     Rect text_area, b_prev, b_tts, b_font, b_theme, b_book, b_next;
@@ -700,20 +806,25 @@ void ebook_render(AppState *st) {
     if (g_theme != 2) ui_hairline(0, h - 62, w);
 
     uint16_t hint_col = (g_theme == 2) ? rgb565(150, 146, 138) : UI->muted;
+    int status_y = h - 90;
     char page_str[32];
     snprintf(page_str, sizeof(page_str), "%d / %d 页", g_cur_page + 1, g_page_count);
-    gfx_draw_text(text_area.x, text_area.y + text_area.h - 4, page_str, 18, hint_col);
+    gfx_draw_text(text_area.x, status_y, page_str, 13, hint_col);
 
     if (g_tts_state == TTS_READING) {
         char rb[64];
         snprintf(rb, sizeof(rb), "朗读中 %d/%d", g_tts_chunk + 1,
                  g_tts_chunk_total > 0 ? g_tts_chunk_total : 1);
-        int tw = gfx_measure_text(rb, 18);
-        gfx_draw_text(text_area.x + text_area.w - tw, text_area.y + text_area.h - 4, rb, 18,
+        int tw = gfx_measure_text(rb, 13);
+        gfx_draw_text(text_area.x + text_area.w - tw, status_y, rb, 13,
                       (g_theme == 2) ? COL_CYAN : rgb565(37, 99, 235));
     } else if (g_tts_msg[0]) {
-        int tw = gfx_measure_text(g_tts_msg, 18);
-        gfx_draw_text(text_area.x + text_area.w - tw, text_area.y + text_area.h - 4, g_tts_msg, 18, hint_col);
+        int tw = gfx_measure_text(g_tts_msg, 13);
+        int mx = text_area.x + text_area.w - tw;
+        if (mx < text_area.x + 140) mx = text_area.x + 140;
+        gfx_set_clip(text_area.x + 140, status_y - 2, text_area.w - 140, 24);
+        gfx_draw_text(mx, status_y, g_tts_msg, 13, hint_col);
+        gfx_reset_clip();
     }
 
     const char *font_labels[3] = {"字:小", "字:中", "字:大"};

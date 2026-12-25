@@ -9,7 +9,7 @@
 #include <unistd.h>
 
 #define MAX_BG_CACHE   1
-#define MAX_ICON_CACHE 28
+#define MAX_ICON_CACHE 48
 
 typedef struct {
     char name[64];
@@ -122,17 +122,13 @@ static IconEntry *get_or_load_icon(const char *name) {
     if (!name || !name[0]) return NULL;
     for (int i = 0; i < g_icon_count; i++) {
         if (strcmp(g_icons[i].name, name) == 0) {
-            return g_icons[i].failed ? NULL : &g_icons[i];
+            return &g_icons[i];
         }
     }
     if (g_icon_count >= MAX_ICON_CACHE) return NULL;
-    IconEntry *e = &g_icons[g_icon_count++];
-    memset(e, 0, sizeof(*e));
-    snprintf(e->name, sizeof(e->name), "%s", name);
 
     char path[320];
     if (resolve_asset_path(name, path, sizeof(path)) != 0) {
-        e->failed = 1;
         return NULL;
     }
 
@@ -140,7 +136,6 @@ static IconEntry *get_or_load_icon(const char *name) {
     unsigned char *pix = stbi_load(path, &iw, &ih, &ch, 4);
     if (!pix || iw <= 0 || ih <= 0) {
         if (pix) stbi_image_free(pix);
-        e->failed = 1;
         return NULL;
     }
 
@@ -148,12 +143,14 @@ static IconEntry *get_or_load_icon(const char *name) {
     uint8_t *copy = (uint8_t *)malloc(sz);
     if (!copy) {
         stbi_image_free(pix);
-        e->failed = 1;
         return NULL;
     }
     memcpy(copy, pix, sz);
     stbi_image_free(pix);
 
+    IconEntry *e = &g_icons[g_icon_count++];
+    memset(e, 0, sizeof(*e));
+    snprintf(e->name, sizeof(e->name), "%s", name);
     e->w = iw;
     e->h = ih;
     e->rgba = copy;

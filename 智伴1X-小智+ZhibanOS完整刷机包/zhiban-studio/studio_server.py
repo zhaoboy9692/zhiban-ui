@@ -2,7 +2,7 @@
 """
 ZhibanOS Studio - Unified PC Content & AI Control Panel (:3001) + Local Voice Server (:8765)
 Usage:
-  python3 studio_server.py --robot 192.168.31.33 --port 3001 --ws-port 8765
+  python3 studio_server.py --robot 192.168.1.50 --port 3001 --ws-port 8765
 """
 
 import argparse
@@ -20,13 +20,12 @@ import urllib.request
 
 import robot_sync
 import voice_server
-import elder_store
 import k12_store
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 STATIC_DIR = os.path.join(BASE_DIR, "static")
 
-BRIDGE = robot_sync.RobotBridge("192.168.31.33")
+BRIDGE = robot_sync.RobotBridge("192.168.1.50")
 WS_PORT = 8765
 HTTP_PORT = 3001
 TR_SEQ = 0
@@ -380,59 +379,6 @@ class StudioHandler(http.server.BaseHTTPRequestHandler):
                 self._send_json(voice_server.load_voice_config())
                 return
 
-            if path == "/api/elder/dashboard":
-                self._send_json(elder_store.get_dashboard())
-                return
-
-            if path == "/api/elder/meds":
-                self._send_json({"meds": elder_store.get_dashboard().get("meds", [])})
-                return
-
-            if path == "/api/elder/messages":
-                self._send_json({"messages": elder_store.get_dashboard().get("messages", [])})
-                return
-
-            if path == "/api/elder/health":
-                self._send_json({"logs": elder_store.get_dashboard().get("health_logs", [])})
-                return
-
-            if path == "/api/elder/memoirs":
-                self._send_json({"memoirs": elder_store.get_dashboard().get("memoirs", [])})
-                return
-
-            if path == "/api/elder/memoirs/export":
-                txt = elder_store.export_memoirs_text().encode("utf-8")
-                self.send_response(200)
-                self.send_header("Content-Type", "text/plain; charset=utf-8")
-                self.send_header("Content-Disposition", "attachment; filename=elder_memoirs.txt")
-                self.send_header("Content-Length", str(len(txt)))
-                self.end_headers()
-                self.wfile.write(txt)
-                return
-
-            if path == "/api/elder/morning_brief":
-                force = (qs.get("force", ["0"])[0] == "1")
-                self._send_json(elder_store.fetch_morning_brief(force=force))
-                return
-
-            if path.startswith("/api/elder/audio/"):
-                fname = os.path.basename(path)
-                if not re.match(r"^[a-zA-Z0-9_\-\.]+\.(wav|mp3)$", fname):
-                    self._send_json({"error": "Invalid audio filename"}, status=400)
-                    return
-                fpath = os.path.join(elder_store.AUDIO_DIR, fname)
-                if not os.path.isfile(fpath):
-                    self._send_json({"error": "Audio not found"}, status=404)
-                    return
-                with open(fpath, "rb") as af:
-                    adata = af.read()
-                self.send_response(200)
-                self.send_header("Content-Type", "audio/wav" if fname.endswith(".wav") else "audio/mpeg")
-                self.send_header("Content-Length", str(len(adata)))
-                self.end_headers()
-                self.wfile.write(adata)
-                return
-
             self._send_json({"error": "Not found"}, status=404)
         except Exception as e:
             self._send_json({"error": str(e)}, status=500)
@@ -478,105 +424,6 @@ class StudioHandler(http.server.BaseHTTPRequestHandler):
                     "translated": translated,
                     "tts_url": tts_url,
                 })
-                return
-
-            if path == "/api/elder/health_audio":
-                cl = int(self.headers.get("Content-Length", "0"))
-                if cl <= 0 or cl > 2 * 1024 * 1024:
-                    self._send_json({"ok": False, "error": "录音长度无效"})
-                    return
-                pcm_16k = self.rfile.read(cl)
-                cfg = voice_server.load_voice_config()
-                wav = voice_server.pcm16_to_wav_bytes(pcm_16k, 16000)
-                orig = voice_server.call_asr(wav, cfg)
-                if orig == "__NO_ASR_KEY__":
-                    self._send_json({"ok": False, "error": "请先在电脑后台第5页填写 ASR 密钥，或使用右侧手动加减记录"})
-                    return
-                if not orig:
-                    self._send_json({"ok": False, "error": "未听清您说的数值，请再说一次"})
-                    return
-                parsed_h = elder_store.parse_health_text(orig, cfg)
-                if parsed_h["sys"] > 0 or parsed_h["dia"] > 0 or parsed_h["sugar"] > 0 or parsed_h["pulse"] > 0:
-                    elder_store.add_health_log(
-                        parsed_h["sys"], parsed_h["dia"], parsed_h["pulse"], parsed_h["sugar"],
-                        note=orig[:60], bridge=BRIDGE,
-                    )
-                fname, fpath = next_tr_mp3_path()
-                voice_server.synthesize_tts_mp3_file(parsed_h["reply"], "zh", fpath, cfg)
-                tts_url = f"http://{BRIDGE.get_lan_ip()}:{HTTP_PORT}/api/tr_tts/{fname}"
-                self._send_json({"ok": True, "orig": orig, **parsed_h, "tts_url": tts_url})
-                return
-
-            if path == "/api/elder/reply_audio":
-                cl = int(self.headers.get("Content-Length", "0"))
-                if cl <= 0 or cl > 2 * 1024 * 1024:
-                    self._send_json({"ok": False, "error": "录音长度无效"})
-                    return
-                pcm_16k = self.rfile.read(cl)
-                wav = voice_server.pcm16_to_wav_bytes(pcm_16k, 16000)
-                fname = f"reply_{int(time.time() * 1000)}.wav"
-                fpath = os.path.join(elder_store.AUDIO_DIR, fname)
-                with open(fpath, "wb") as wf:
-                    wf.write(wav)
-                cfg = voice_server.load_voice_config()
-                orig = ""
-                try:
-                    orig = voice_server.call_asr(wav, cfg)
-                except Exception:
-                    orig = ""
-                if not orig or orig == "__NO_ASR_KEY__":
-                    orig = "[长辈语音留言，可在电脑端点击播放]"
-                elder_store.add_message("长辈本机", orig, direction="from_robot", audio_file=fname, bridge=BRIDGE)
-                audio_url = f"http://{BRIDGE.get_lan_ip()}:{HTTP_PORT}/api/elder/audio/{fname}"
-                self._send_json({"ok": True, "text": orig, "audio_url": audio_url})
-                return
-
-            if path == "/api/elder/scam_check_audio":
-                cl = int(self.headers.get("Content-Length", "0"))
-                if cl <= 0 or cl > 2 * 1024 * 1024:
-                    self._send_json({"ok": False, "error": "录音长度无效"})
-                    return
-                pcm_16k = self.rfile.read(cl)
-                cfg = voice_server.load_voice_config()
-                wav = voice_server.pcm16_to_wav_bytes(pcm_16k, 16000)
-                orig = voice_server.call_asr(wav, cfg)
-                if orig == "__NO_ASR_KEY__":
-                    self._send_json({"ok": False, "error": "请先在电脑后台第5页配置 ASR 识别密钥"})
-                    return
-                if not orig:
-                    self._send_json({"ok": False, "error": "未听清对方说了什么，请再说一次"})
-                    return
-                res = elder_store.analyze_scam_text(orig, cfg)
-                elder_store.record_activity("防诈骗语音检测")
-                fname, fpath = next_tr_mp3_path()
-                voice_server.synthesize_tts_mp3_file(res["verdict"] + "。" + res["advice"], "zh", fpath, cfg)
-                tts_url = f"http://{BRIDGE.get_lan_ip()}:{HTTP_PORT}/api/tr_tts/{fname}"
-                self._send_json({"ok": True, "orig": orig, **res, "tts_url": tts_url})
-                return
-
-            if path == "/api/elder/memoir_audio":
-                cl = int(self.headers.get("Content-Length", "0"))
-                if cl <= 0 or cl > 3 * 1024 * 1024:
-                    self._send_json({"ok": False, "error": "录音长度无效"})
-                    return
-                pcm_16k = self.rfile.read(cl)
-                wav = voice_server.pcm16_to_wav_bytes(pcm_16k, 16000)
-                prompt_text = (qs.get("prompt", ["我的人生故事"])[0] or "我的人生故事").strip()
-                fname = f"memoir_{int(time.time() * 1000)}.wav"
-                fpath = os.path.join(elder_store.AUDIO_DIR, fname)
-                with open(fpath, "wb") as wf:
-                    wf.write(wav)
-                cfg = voice_server.load_voice_config()
-                raw_text = ""
-                try:
-                    raw_text = voice_server.call_asr(wav, cfg)
-                except Exception:
-                    raw_text = ""
-                if not raw_text or raw_text == "__NO_ASR_KEY__":
-                    raw_text = "[原声回忆录音已归档，请配置 ASR 密钥后可自动转写文本]"
-                title, story_text = elder_store.polish_memoir_text(prompt_text, raw_text, cfg)
-                entry = elder_store.add_memoir(prompt_text, title, raw_text, story_text, audio_file=fname)
-                self._send_json({"ok": True, **entry})
                 return
 
             body = self._read_json()
@@ -818,69 +665,6 @@ class StudioHandler(http.server.BaseHTTPRequestHandler):
                 self._send_json({"ok": True, **res})
                 return
 
-            if path == "/api/elder/meds":
-                meds = elder_store.save_meds(body.get("meds", []), bridge=BRIDGE)
-                self._send_json({"ok": True, "meds": meds})
-                return
-
-            if path == "/api/elder/med_taken":
-                m = elder_store.mark_med_taken(body.get("id"), body.get("name"), bridge=BRIDGE)
-                self._send_json({"ok": True, "med": m})
-                return
-
-            if path == "/api/elder/health":
-                entry = elder_store.add_health_log(
-                    body.get("sys", 0), body.get("dia", 0), body.get("pulse", 0),
-                    body.get("sugar", 0.0), body.get("note", ""), bridge=BRIDGE,
-                )
-                self._send_json({"ok": True, "entry": entry})
-                return
-
-            if path == "/api/elder/messages":
-                entry = elder_store.add_message(
-                    body.get("sender", "子女/家人"), body.get("text", ""),
-                    direction="to_robot", bridge=BRIDGE,
-                )
-                try:
-                    BRIDGE.send_notify("亲情留言·" + entry["sender"], entry["text"])
-                except Exception:
-                    pass
-                self._send_json({"ok": True, "entry": entry})
-                return
-
-            if path == "/api/elder/scam_check_text":
-                cfg = voice_server.load_voice_config()
-                res = elder_store.analyze_scam_text(body.get("text", ""), cfg)
-                self._send_json({"ok": True, **res})
-                return
-
-            if path == "/api/elder/heartbeat":
-                safety = elder_store.record_activity(body.get("action", "互动"))
-                self._send_json({"ok": True, "safety": safety})
-                return
-
-            if path == "/api/elder/sos":
-                safety = elder_store.trigger_sos(body.get("note", "长辈按下紧急求助按钮"))
-                self._send_json({"ok": True, "safety": safety})
-                return
-
-            if path == "/api/elder/sos_clear":
-                safety = elder_store.clear_sos()
-                self._send_json({"ok": True, "safety": safety})
-                return
-
-            if path == "/api/elder/contacts":
-                safety = elder_store.update_contacts(
-                    body.get("contacts", []), body.get("inactive_alert_hours", 24), bridge=BRIDGE
-                )
-                self._send_json({"ok": True, "safety": safety})
-                return
-
-            if path == "/api/elder/persona":
-                persona = elder_store.update_persona(body)
-                self._send_json({"ok": True, "persona": persona})
-                return
-
             self._send_json({"error": "Not found"}, status=404)
         except Exception as e:
             self._send_json({"error": str(e)}, status=500)
@@ -890,7 +674,6 @@ def sync_studio_conf_bg():
     try:
         lan_ip = BRIDGE.get_lan_ip()
         BRIDGE.write_remote_text("/mnt/udisk/studio.conf", f"STUDIO_URL=http://{lan_ip}:{HTTP_PORT}\n")
-        elder_store.sync_all_to_robot(BRIDGE)
     except Exception:
         pass
 
@@ -898,7 +681,7 @@ def sync_studio_conf_bg():
 def main():
     global BRIDGE, WS_PORT, HTTP_PORT
     ap = argparse.ArgumentParser()
-    ap.add_argument("--robot", default="192.168.31.33")
+    ap.add_argument("--robot", default="192.168.1.50")
     ap.add_argument("--port", type=int, default=3001)
     ap.add_argument("--ws-port", type=int, default=8765)
     args = ap.parse_args()

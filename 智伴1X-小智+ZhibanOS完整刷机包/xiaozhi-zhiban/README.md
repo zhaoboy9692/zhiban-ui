@@ -1,12 +1,10 @@
 # 小智·智伴 (xiaozhi-zhiban)
 
-[![build-and-sync](https://github.com/moyu929/xiaozhi-zhiban/actions/workflows/build-sync.yml/badge.svg?branch=develop)](https://github.com/moyu929/xiaozhi-zhiban/actions/workflows/build-sync.yml)
-
 <p align="center">
   <strong>智伴教育机器人1X（GS705B）的开源语音助手替代方案 — 开箱即用，直接部署</strong>
 </p>
 
-> **致敬** — 本项目参考并参照复刻了 [xiaozhi-esp32](https://github.com/78/xiaozhi-esp32) 开源项目（[开发文档](https://my.feishu.cn/wiki/F5krwD16viZoF0kKkvDcrZNYnhb) | [作者 B站](https://space.bilibili.com/59357679)），在此向原作者及社区致敬。
+> **致敬** — 本项目参考并参照复刻了 `xiaozhi-esp32` 开源项目，在此向原作者及社区致敬。
 
 ---
 
@@ -14,7 +12,7 @@
 
 小智·智伴是一个为**智伴教育机器人1X**（内部型号 GS705B）开发的开源语音助手替代方案。它替换设备原版的 `sair` 语音助手进程，提供更灵活的云端对接能力和设备管理功能。
 
-本项目是 **预编译二进制版**，无需编译环境，下载即可部署到设备。如需二次开发，请使用 [develop 分支](https://github.com/moyu929/xiaozhi-zhiban/tree/develop)（[Gitee 镜像](https://gitee.com/beichen929/xiaozhi-zhiban/tree/develop)）。
+本目录包含预编译好的设备端二进制文件（`sair` / `xwebd`）与 PC 控制面板（`panel`），可直接配合刷机包根目录下的一键脚本使用。
 
 ### ✨ 核心特性
 
@@ -80,27 +78,15 @@
 
 ## 🚀 快速开始
 
-> 🎬 **使用教程视频**：[点击观看](https://www.douyin.com/jingxuan?modal_id=7641665060917497130)
-
 ### 前提条件
 
 - **[Python 3.8+](https://www.python.org/downloads/)**（运行 Panel 控制面板）
-- **[ADB](https://developer.android.com/tools/releases/platform-tools)**（Android Debug Bridge，用于 USB 连接模式）
-  - Windows 直链：[platform-tools-latest-windows.zip](https://dl.google.com/android/repository/platform-tools-latest-windows.zip)
-  - 加入 PATH 即可被自动识别；若不想改 PATH，也可把解压得到的 `platform-tools` 整个文件夹放到 `xiaozhi-zhiban-main/` 目录下（即 `xiaozhi-zhiban-main/platform-tools/adb.exe`）
-  - **Windows 7 用户**：请使用 platform-tools **34.0.4 及以下版本**（35+ 的 adb 无法在 Win7 启动）；Win7 首次有线连接可能需手动安装设备 USB 驱动，并优先使用 USB 2.0 端口
+- **ADB 工具**（本刷机包根目录 `platform-tools/` 已内置 Windows + macOS 全套官方 ADB 工具，无需自行下载）
 - **USB 数据线**（连接设备和电脑）或 **WiFi**（设备和电脑在同一局域网）
 
-### 第 1 步：获取项目
+### 第 1 步：启动 Panel 控制面板
 
-```bash
-git clone -b main https://github.com/moyu929/xiaozhi-zhiban.git
-# 或使用 Gitee 镜像：
-# git clone -b main https://gitee.com/beichen929/xiaozhi-zhiban.git
-cd xiaozhi-zhiban
-```
-
-### 第 2 步：启动 Panel 控制面板
+直接双击刷机包根目录下的 `启动小智控制面板-Windows.bat`（Windows）或 `启动小智控制面板-Mac.command`（macOS），或在命令行运行：
 
 ```bash
 cd panel
@@ -349,12 +335,6 @@ adb shell "rm -f /var/upgrade/sair /var/upgrade/sair_backup; reboot"
 本项目使用 **AutoStop（自动停止）模式**：TTS 播放时停止向云端上传音频，TTS 播放结束后恢复上传。用户可以通过唤醒词打断当前播放。
 
 设备原生包含 AEC（回声消除）模型，但该功能封装在闭源引擎（libduilite_fespl.so）内部，无公开 API 可供调用，因此 Realtime（实时对话）模式暂不可用。若未来能逆向还原 AEC 接口，则可支持实时对话。
-
----
-
-## 🧑‍💻 开发者
-
-如需修改源码或二次开发，请使用 [develop 分支](https://github.com/moyu929/xiaozhi-zhiban/tree/develop)（[Gitee 镜像](https://gitee.com/beichen929/xiaozhi-zhiban/tree/develop)），其中包含完整的源代码、编译脚本和开发文档。
 
 ---
 

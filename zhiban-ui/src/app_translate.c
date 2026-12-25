@@ -86,7 +86,7 @@ static uint64_t g_last_rt_anim_ms = 0;
 /* Online keyboard lookup state */
 static char g_input[48] = "serendipity";
 static char g_result[256] = "n. 意外发现美好事物的运气，机缘巧合";
-static char g_status[64] = "输入英文单词/短语后点击「翻译」即可查词朗读";
+static char g_status[96] = "输入英文单词/短语后点击「翻译」即可查词朗读";
 static volatile int g_querying = 0;
 static int g_dirty = 0;
 static pthread_mutex_t g_tlock = PTHREAD_MUTEX_INITIALIZER;
@@ -465,9 +465,15 @@ static void *lookup_thread(void *arg) {
     int used_studio = 0;
 
     if (s_url[0]) {
-        char req_url[256], jbody[192], resp[4096];
+        char req_url[256], esc_q[128], jbody[256], resp[4096];
+        size_t ej = 0;
+        for (size_t i = 0; q[i] && ej + 2 < sizeof(esc_q); i++) {
+            if (q[i] == '"' || q[i] == '\\') esc_q[ej++] = '\\';
+            esc_q[ej++] = q[i];
+        }
+        esc_q[ej] = '\0';
         snprintf(req_url, sizeof(req_url), "%s/api/translate_text", s_url);
-        snprintf(jbody, sizeof(jbody), "{\"text\":\"%s\",\"dir\":\"auto\"}", q);
+        snprintf(jbody, sizeof(jbody), "{\"text\":\"%s\",\"dir\":\"auto\"}", esc_q);
         int sc = http_post(req_url, NULL, jbody, resp, sizeof(resp));
         if (sc == 200 && json_get_ok(resp)) {
             json_get_string(resp, "translated", parsed, sizeof(parsed));
@@ -628,14 +634,15 @@ void translate_handle_event(AppState *st, const TouchEvent *ev) {
             return;
         }
         if (rect_contains(b_replay, ev->x, ev->y) && g_tr_state == TR_IDLE) {
-            char url[256] = "";
+            char url[256] = "", trans_cp[384] = "";
             pthread_mutex_lock(&g_tlock);
             snprintf(url, sizeof(url), "%s", g_last_tts_url);
+            snprintf(trans_cp, sizeof(trans_cp), "%s", g_rt_trans);
             pthread_mutex_unlock(&g_tlock);
             if (url[0]) {
                 sound_fx_play_mp3_url(url, NULL);
-            } else if (g_rt_trans[0]) {
-                speak_tts(g_rt_trans, g_dir_idx == 2 ? 1 : 0, NULL);
+            } else if (trans_cp[0]) {
+                speak_tts(trans_cp, g_dir_idx == 2 ? 1 : 0, NULL);
             }
             st->need_redraw = 1;
             return;
@@ -741,9 +748,9 @@ void translate_handle_event(AppState *st, const TouchEvent *ev) {
             }
             if (r == 2) {
                 int rx = ox + len * (kw + gap);
-                Rect b_spc = {rx, ky, 88, kh};
-                Rect b_del = {rx + 94, ky, 88, kh};
-                Rect b_clr = {rx + 188, ky, 80, kh};
+                Rect b_spc = {rx, ky, 80, kh};
+                Rect b_del = {rx + 86, ky, 80, kh};
+                Rect b_clr = {rx + 172, ky, 70, kh};
                 if (rect_contains(b_spc, ev->x, ev->y)) {
                     size_t n = strlen(g_input);
                     if (n > 0 && n + 1 < sizeof(g_input)) { g_input[n] = ' '; g_input[n + 1] = '\0'; }
@@ -778,7 +785,6 @@ void translate_render(AppState *st) {
     int y = TOPBAR_H + 10;
     int tw = (w - 40 - 24) / 3;
     Rect t0 = {20, y, tw, 48};
-    Rect t1 = {20 + tw + 12, y, tw, 48};
     Rect t2 = {20 + (tw + 12) * 2, y, tw, 48};
     const char *ttabs[3] = {"语音翻译", "口语手册", "键盘查词"};
     ui_segmented((Rect){t0.x, t0.y, t2.x + t2.w - t0.x, t0.h}, ttabs, 3, g_tab, 17);
@@ -823,19 +829,28 @@ void translate_render(AppState *st) {
             gfx_fill_round_rect(orig_box.x + 16, orig_box.y + 68, fw, 12, 6,
                                 lvl > 45 ? COL_ROSE : UI->accent);
         } else if (orig[0]) {
-            gfx_draw_text_page((Rect){orig_box.x + 16, orig_box.y + 32, orig_box.w - 32, orig_box.h - 36},
-                               orig, (int)strlen(orig), 0, 24, 5, COL_TEXT);
+            Rect oa = {orig_box.x + 16, orig_box.y + 30, orig_box.w - 32, orig_box.h - 34};
+            gfx_set_clip(oa.x, oa.y, oa.w, oa.h);
+            gfx_draw_text_page(oa, orig, (int)strlen(orig), 0, 22, 4, COL_TEXT);
+            gfx_reset_clip();
         } else {
-            gfx_draw_text(orig_box.x + 16, orig_box.y + 42, "点击下方绿色按钮后直接开口说话...", 21, COL_MUTED);
+            gfx_set_clip(orig_box.x + 16, orig_box.y + 30, orig_box.w - 32, orig_box.h - 34);
+            gfx_draw_text(orig_box.x + 16, orig_box.y + 42, "点击下方「开始说话」后直接开口...", 20, COL_MUTED);
+            gfx_reset_clip();
         }
 
         ui_card(trans_box, 0);
         gfx_draw_text(trans_box.x + 16, trans_box.y + 8, "译文 · 可朗读", 13, UI->muted);
         if (trans[0]) {
-            gfx_draw_text_page((Rect){trans_box.x + 16, trans_box.y + 32, trans_box.w - 32, trans_box.h - 36},
-                               trans, (int)strlen(trans), 0, 24, 5, COL_AMBER);
+            Rect ta = {trans_box.x + 16, trans_box.y + 30, trans_box.w - 32, trans_box.h - 34};
+            gfx_set_clip(ta.x, ta.y, ta.w, ta.h);
+            gfx_draw_text_page(ta, trans, (int)strlen(trans), 0, 22, 4, COL_AMBER);
+            gfx_reset_clip();
         } else {
-            gfx_draw_text(trans_box.x + 16, trans_box.y + 42, stat, 20, COL_MUTED);
+            Rect sa = {trans_box.x + 16, trans_box.y + 32, trans_box.w - 32, trans_box.h - 36};
+            gfx_set_clip(sa.x, sa.y, sa.w, sa.h);
+            gfx_draw_text_page(sa, stat, (int)strlen(stat), 0, 18, 4, COL_MUTED);
+            gfx_reset_clip();
         }
 
         int by = h - 68;
@@ -878,14 +893,18 @@ void translate_render(AppState *st) {
         ui_card(zh_box, 0);
         char idx_s[32];
         snprintf(idx_s, sizeof(idx_s), "中文 %d/6", g_phrase_idx + 1);
-        gfx_draw_text(zh_box.x + 18, zh_box.y + 10, idx_s, 13, UI->muted);
-        gfx_draw_text_page((Rect){zh_box.x + 18, zh_box.y + 34, zh_box.w - 36, zh_box.h - 40},
-                           item.zh, (int)strlen(item.zh), 0, 26, 6, UI->ink);
+        gfx_draw_text(zh_box.x + 18, zh_box.y + 8, idx_s, 13, UI->muted);
+        Rect za = {zh_box.x + 18, zh_box.y + 30, zh_box.w - 36, zh_box.h - 34};
+        gfx_set_clip(za.x, za.y, za.w, za.h);
+        gfx_draw_text_page(za, item.zh, (int)strlen(item.zh), 0, 22, 4, UI->ink);
+        gfx_reset_clip();
 
         ui_card(en_box, 0);
-        gfx_draw_text(en_box.x + 18, en_box.y + 10, "ENGLISH", 12, UI->muted);
-        gfx_draw_text_page((Rect){en_box.x + 18, en_box.y + 34, en_box.w - 36, en_box.h - 40},
-                           item.en, (int)strlen(item.en), 0, 25, 6, UI->ink);
+        gfx_draw_text(en_box.x + 18, en_box.y + 8, "ENGLISH", 12, UI->muted);
+        Rect ea = {en_box.x + 18, en_box.y + 30, en_box.w - 36, en_box.h - 34};
+        gfx_set_clip(ea.x, ea.y, ea.w, ea.h);
+        gfx_draw_text_page(ea, item.en, (int)strlen(item.en), 0, 19, 4, UI->ink);
+        gfx_reset_clip();
 
         int by = h - 70;
         int bw = (w - 40 - 36) / 4;
@@ -900,8 +919,10 @@ void translate_render(AppState *st) {
         Rect inp = {20, ry, w - 314, 50};
         ui_card(inp, 0);
         gfx_stroke_round_rect(inp.x, inp.y, inp.w, inp.h, UI_R_CARD, 2, UI->accent);
-        gfx_draw_text(inp.x + 16, inp.y + 12, g_input[0] ? g_input : "点下方键盘输入英文…", 24,
+        gfx_set_clip(inp.x + 12, inp.y, inp.w - 24, inp.h);
+        gfx_draw_text(inp.x + 16, inp.y + 13, g_input[0] ? g_input : "点下方键盘输入英文…", 21,
                       g_input[0] ? UI->ink : UI->muted);
+        gfx_reset_clip();
 
         int qx = w - 280;
         Rect b_spk = {qx, ry, 130, 50};
@@ -909,15 +930,19 @@ void translate_render(AppState *st) {
         ui_btn(b_spk, "朗读", UI_BTN_GHOST, 0, 17);
         ui_btn(b_go, g_querying ? "查询中" : "翻译", UI_BTN_PRIMARY, 0, 17);
 
-        char res_cp[256], st_cp[64];
+        char res_cp[256], st_cp[96];
         pthread_mutex_lock(&g_tlock);
         snprintf(res_cp, sizeof(res_cp), "%s", g_result);
         snprintf(st_cp, sizeof(st_cp), "%s", g_status);
         pthread_mutex_unlock(&g_tlock);
 
-        Rect rcard = {20, ry + 56, w - 40, 52};
-        gfx_draw_text(rcard.x + 4, rcard.y + 14, res_cp[0] ? res_cp : st_cp, 21,
-                      res_cp[0] ? UI->ink : UI->muted);
+        Rect rcard = {20, ry + 56, w - 40, 54};
+        const char *rtxt = res_cp[0] ? res_cp : st_cp;
+        gfx_set_clip(rcard.x, rcard.y, rcard.w, rcard.h);
+        gfx_draw_text_page((Rect){rcard.x + 4, rcard.y + 4, rcard.w - 8, rcard.h - 4},
+                           rtxt, (int)strlen(rtxt), 0, 17, 3,
+                           res_cp[0] ? UI->ink : UI->muted);
+        gfx_reset_clip();
 
         int chip_y = ry + 114;
         int chip_w = (w - 40 - 50) / 6;
@@ -943,9 +968,9 @@ void translate_render(AppState *st) {
             }
             if (r == 2) {
                 int rx = ox + len * (kw + gap);
-                Rect b_spc = {rx, ky, 88, kh};
-                Rect b_del = {rx + 94, ky, 88, kh};
-                Rect b_clr = {rx + 188, ky, 80, kh};
+                Rect b_spc = {rx, ky, 80, kh};
+                Rect b_del = {rx + 86, ky, 80, kh};
+                Rect b_clr = {rx + 172, ky, 70, kh};
                 ui_btn(b_spc, "空格", UI_BTN_GHOST, 0, 16);
                 ui_btn(b_del, "退格", UI_BTN_GHOST, 0, 16);
                 ui_btn(b_clr, "清空", UI_BTN_DANGER, 0, 16);

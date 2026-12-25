@@ -4,6 +4,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
+
+extern int game_island_consume_play(AppState *st);
 
 #define MUYU_PATH "/mnt/udisk/muyu.txt"
 
@@ -52,6 +55,7 @@ static int g_gm_winner = 0; /* 0=none,1=player,2=AI,3=draw */
 
 /* --- Electronic Wooden Fish (Muyu) --- */
 static long g_muyu_count = 0;
+static int g_muyu_date = 0;
 static int g_muyu_bounce = 0;
 static int g_muyu_auto = 0;
 static uint64_t g_last_muyu_ms = 0;
@@ -162,15 +166,25 @@ static void reset_breakout(void) {
 
 /* ================== Snake ================== */
 static void spawn_snk_food(void) {
-    for (int tries = 0; tries < 200; tries++) {
-        int fx = rand() % SNK_W;
-        int fy = rand() % SNK_H;
-        int clash = 0;
-        for (int i = 0; i < g_snk_len; i++) {
-            if (g_snk_x[i] == fx && g_snk_y[i] == fy) { clash = 1; break; }
-        }
-        if (!clash) { g_snk_fx = fx; g_snk_fy = fy; return; }
+    int free_x[SNK_W * SNK_H], free_y[SNK_W * SNK_H], nfree = 0;
+    uint8_t occ[SNK_H][SNK_W];
+    memset(occ, 0, sizeof(occ));
+    for (int i = 0; i < g_snk_len; i++) {
+        if (g_snk_x[i] >= 0 && g_snk_x[i] < SNK_W && g_snk_y[i] >= 0 && g_snk_y[i] < SNK_H)
+            occ[g_snk_y[i]][g_snk_x[i]] = 1;
     }
+    for (int y = 0; y < SNK_H; y++) {
+        for (int x = 0; x < SNK_W; x++) {
+            if (!occ[y][x]) { free_x[nfree] = x; free_y[nfree] = y; nfree++; }
+        }
+    }
+    if (nfree == 0) {
+        g_snk_over = 2; /* 满格通关 */
+        return;
+    }
+    int pick = rand() % nfree;
+    g_snk_fx = free_x[pick];
+    g_snk_fy = free_y[pick];
 }
 
 static void reset_snake(void) {
@@ -275,23 +289,50 @@ static void gm_ai_move(void) {
 }
 
 /* ================== Muyu ================== */
-static void load_muyu(void) {
-    FILE *f = fopen(MUYU_PATH, "r");
-    if (f) {
-        if (fscanf(f, "%ld", &g_muyu_count) != 1) g_muyu_count = 0;
-        fclose(f);
-    }
+static int muyu_today(void) {
+    time_t now = time(NULL);
+    struct tm tmv;
+    localtime_r(&now, &tmv);
+    return (tmv.tm_year + 1900) * 10000 + (tmv.tm_mon + 1) * 100 + tmv.tm_mday;
 }
 
 static void save_muyu(void) {
     FILE *f = fopen(MUYU_PATH, "w");
     if (f) {
-        fprintf(f, "%ld\n", g_muyu_count);
+        fprintf(f, "%d %ld\n", g_muyu_date, g_muyu_count);
         fclose(f);
     }
 }
 
+static void muyu_roll_day(void) {
+    int today = muyu_today();
+    if (g_muyu_date != today) {
+        g_muyu_date = today;
+        g_muyu_count = 0;
+        save_muyu();
+    }
+}
+
+static void load_muyu(void) {
+    g_muyu_date = muyu_today();
+    g_muyu_count = 0;
+    FILE *f = fopen(MUYU_PATH, "r");
+    if (f) {
+        int d = 0;
+        long c = 0;
+        int n = fscanf(f, "%d %ld", &d, &c);
+        fclose(f);
+        if (n == 2) {
+            if (d == g_muyu_date) g_muyu_count = c;
+            else { g_muyu_count = 0; save_muyu(); }
+        } else if (n == 1) {
+            g_muyu_count = (long)d;
+        }
+    }
+}
+
 static void tap_muyu(void) {
+    muyu_roll_day();
     g_muyu_count++;
     g_muyu_bounce = 6;
     if ((g_muyu_count % 5) == 0) save_muyu();
@@ -302,9 +343,10 @@ static void tap_muyu(void) {
 static void get_tab_rects(Rect tabs[5], Rect *btn_reset) {
     int w = gfx_width();
     int y = TOPBAR_H + 8;
-    int bw = (w - 32 - 118 - 5 * 8) / 5;
+    int total_w = w - 16 - 134;
+    int seg = total_w / 5;
     for (int i = 0; i < 5; i++) {
-        tabs[i] = (Rect){16 + i * (bw + 8), y, bw, 50};
+        tabs[i] = (Rect){16 + i * seg, y, seg, 50};
     }
     *btn_reset = (Rect){w - 126, y, 110, 50};
 }
@@ -353,13 +395,17 @@ void game_handle_event(AppState *st, const TouchEvent *ev) {
     get_tab_rects(tabs, &brst);
     for (int i = 0; i < 5; i++) {
         if (rect_contains(tabs[i], ev->x, ev->y)) {
-            g_mode = i;
-            if (i == 1) reset_breakout();
+            if (i != g_mode) {
+                if (!game_island_consume_play(st)) return;
+                g_mode = i;
+                if (i == 1) reset_breakout();
+            }
             st->need_redraw = 1;
             return;
         }
     }
     if (rect_contains(brst, ev->x, ev->y)) {
+        if (g_mode != 4 && !game_island_consume_play(st)) return;
         if (g_mode == 0) reset_2048();
         else if (g_mode == 1) reset_breakout();
         else if (g_mode == 2) reset_snake();
@@ -383,14 +429,21 @@ void game_handle_event(AppState *st, const TouchEvent *ev) {
         else if (rect_contains(b_down, ev->x, ev->y)) move_2048(3);
         st->need_redraw = 1;
     } else if (g_mode == 1) {
-        if (g_brk_over) { reset_breakout(); st->need_redraw = 1; }
+        if (g_brk_over) {
+            if (!game_island_consume_play(st)) return;
+            reset_breakout();
+            st->need_redraw = 1;
+        }
     } else if (g_mode == 2) {
         int pad_cx = w - 126, pad_cy = TOPBAR_H + 264;
         Rect b_up    = {pad_cx - 36, pad_cy - 84, 72, 54};
         Rect b_down  = {pad_cx - 36, pad_cy + 30, 72, 54};
         Rect b_left  = {pad_cx - 108, pad_cy - 27, 72, 54};
         Rect b_right = {pad_cx + 36, pad_cy - 27, 72, 54};
-        if (g_snk_over) reset_snake();
+        if (g_snk_over) {
+            if (!game_island_consume_play(st)) return;
+            reset_snake();
+        }
         else if (rect_contains(b_up, ev->x, ev->y)) set_snake_dir(0);
         else if (rect_contains(b_right, ev->x, ev->y)) set_snake_dir(1);
         else if (rect_contains(b_down, ev->x, ev->y)) set_snake_dir(2);
@@ -399,7 +452,13 @@ void game_handle_event(AppState *st, const TouchEvent *ev) {
     } else if (g_mode == 3) {
         Rect b_undo = {w - 220, h - 78, 170, 50};
         if (rect_contains(b_undo, ev->x, ev->y)) {
-            int undo = (g_gm_winner == 1) ? 1 : 2;
+            if (g_gm_winner) {
+                if (!game_island_consume_play(st)) return;
+                reset_gomoku();
+                st->need_redraw = 1;
+                return;
+            }
+            int undo = 2;
             while (undo-- > 0 && g_gm_moves > 0) {
                 g_gm_moves--;
                 g_gm[g_gm_hist_r[g_gm_moves]][g_gm_hist_c[g_gm_moves]] = 0;
@@ -408,7 +467,12 @@ void game_handle_event(AppState *st, const TouchEvent *ev) {
             st->need_redraw = 1;
             return;
         }
-        if (g_gm_winner) { reset_gomoku(); st->need_redraw = 1; return; }
+        if (g_gm_winner) {
+            if (!game_island_consume_play(st)) return;
+            reset_gomoku();
+            st->need_redraw = 1;
+            return;
+        }
         int cell = 31;
         int bx = 56, by = TOPBAR_H + 74;
         int c = (ev->x - bx + cell / 2) / cell;
@@ -575,7 +639,7 @@ void game_render(AppState *st) {
                 gfx_fill_round_rect(cx, cy, cell, cell, 8, tile_color(v));
                 if (v > 0) {
                     char num[12]; snprintf(num, sizeof(num), "%d", v);
-                    uint16_t tc = (v <= 4) ? rgb565(60, 50, 40) : COL_TEXT;
+                    uint16_t tc = (v <= 4) ? rgb565(60, 50, 40) : rgb565(255, 255, 255);
                     int fs = (v >= 1000) ? 22 : (v >= 100 ? 26 : 30);
                     gfx_draw_text_centered((Rect){cx, cy, cell, cell}, num, fs, tc);
                 }
@@ -600,7 +664,7 @@ void game_render(AppState *st) {
         if (g_game_over_2048) {
             Rect ob = {bx + 40, by + bsize / 2 - 36, bsize - 80, 72};
             gfx_fill_round_rect(ob.x, ob.y, ob.w, ob.h, 12, COL_ROSE);
-            gfx_draw_text_centered(ob, "游戏结束，点重来", 20, COL_TEXT);
+            gfx_draw_text_centered(ob, "游戏结束，点重来", 20, rgb565(255, 255, 255));
         }
     } else if (g_mode == 1) {
         Rect f;
@@ -625,7 +689,7 @@ void game_render(AppState *st) {
         if (g_brk_over) {
             Rect over = {f.x + f.w / 2 - 150, f.y + f.h / 2 - 36, 300, 72};
             gfx_fill_round_rect(over.x, over.y, over.w, over.h, 12, COL_ROSE);
-            gfx_draw_text_centered(over, "游戏结束 · 点击屏幕重来", 20, COL_TEXT);
+            gfx_draw_text_centered(over, "游戏结束 · 点击屏幕重来", 20, rgb565(255, 255, 255));
         }
     } else if (g_mode == 2) {
         int cs = 26;
@@ -656,9 +720,10 @@ void game_render(AppState *st) {
         ui_btn(b_rt, "右", UI_BTN_QUIET, 0, 20);
 
         if (g_snk_over) {
-            Rect ob = {fx + fw / 2 - 140, fy + fh / 2 - 36, 280, 72};
-            gfx_fill_round_rect(ob.x, ob.y, ob.w, ob.h, 12, COL_ROSE);
-            gfx_draw_text_centered(ob, "撞墙啦 · 点击重玩", 20, COL_TEXT);
+            Rect ob = {fx + fw / 2 - 150, fy + fh / 2 - 36, 300, 72};
+            gfx_fill_round_rect(ob.x, ob.y, ob.w, ob.h, 12, g_snk_over == 2 ? COL_EMERALD : COL_ROSE);
+            gfx_draw_text_centered(ob, g_snk_over == 2 ? "满格通关 · 点击重玩" : "撞墙啦 · 点击重玩",
+                                   20, rgb565(255, 255, 255));
         }
     } else if (g_mode == 3) {
         int cell = 31;
@@ -695,28 +760,31 @@ void game_render(AppState *st) {
         gfx_fill_round_rect_alpha(b_undo.x, b_undo.y, b_undo.w, b_undo.h, 12, COL_BLUE, 225);
         gfx_draw_text_centered(b_undo, g_gm_winner ? "再来一局" : "悔棋一步", 21, COL_TEXT);
     } else {
-        int cx = w / 2, cy = TOPBAR_H + 235;
+        muyu_roll_day();
+        int cx = w / 2, cy = TOPBAR_H + 260;
         char cnt_s[48];
         snprintf(cnt_s, sizeof(cnt_s), "今日累计功德: %ld", g_muyu_count);
-        gfx_draw_text_centered((Rect){40, TOPBAR_H + 68, w - 80, 44}, cnt_s, 32, COL_AMBER);
+        gfx_draw_text_centered((Rect){40, TOPBAR_H + 64, w - 80, 42}, cnt_s, 30, COL_AMBER);
 
-        int scale_off = g_muyu_bounce > 0 ? 6 : 0;
-        int rw = 112 - scale_off;
+        int scale_off = g_muyu_bounce > 0 ? 5 : 0;
+        int rw = 98 - scale_off;
         /* Tactile vector Wooden Fish */
         gfx_fill_circle(cx, cy, rw, rgb565(146, 94, 46));
         gfx_stroke_circle(cx, cy, rw - 6, 4, rgb565(217, 165, 96));
         gfx_fill_round_rect(cx - rw + 14, cy - 6, rw + 10, 14, 7, rgb565(42, 24, 12));
-        gfx_fill_circle(cx - rw / 2 + 12, cy - 28, 12, rgb565(245, 208, 140));
-        gfx_draw_text_centered((Rect){cx - 70, cy + 28, 140, 32}, "点击敲击", 22, COL_TEXT);
+        gfx_fill_circle(cx - rw / 2 + 12, cy - 26, 11, rgb565(245, 208, 140));
+        gfx_draw_text_centered((Rect){cx - 70, cy + 24, 140, 32}, "点击敲击", 22, rgb565(255, 255, 255));
 
         if (g_muyu_bounce > 0) {
-            gfx_draw_text_centered((Rect){cx - 80, cy - rw - 42 + g_muyu_bounce * 3, 160, 32},
-                                   "功德 +1", 26, COL_EMERALD);
+            /* 标题底边在 TOPBAR_H+106=172，木鱼顶边在 cy-rw=228，飘字完全落在 184..220 无重叠 */
+            gfx_draw_text_centered((Rect){cx - 80, TOPBAR_H + 116 + g_muyu_bounce * 2, 160, 32},
+                                   "功德 +1", 24, COL_EMERALD);
         }
 
         Rect b_auto = {w - 200, h - 76, 170, 48};
         gfx_fill_round_rect_alpha(b_auto.x, b_auto.y, b_auto.w, b_auto.h, 12,
                                   g_muyu_auto ? COL_EMERALD : COL_CARD, 225);
-        gfx_draw_text_centered(b_auto, g_muyu_auto ? "自动敲击: 开" : "自动敲击: 关", 20, COL_TEXT);
+        gfx_draw_text_centered(b_auto, g_muyu_auto ? "自动敲击: 开" : "自动敲击: 关", 20,
+                               g_muyu_auto ? rgb565(255, 255, 255) : UI->ink);
     }
 }

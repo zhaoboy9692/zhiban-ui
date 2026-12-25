@@ -7,6 +7,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <math.h>
+#include <poll.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdio.h>
@@ -29,6 +30,8 @@ typedef struct {
     char title[96];
     char path[320];
     int  has_lrc;
+    dev_t dev;
+    ino_t ino;
 } SongItem;
 
 typedef struct {
@@ -137,16 +140,35 @@ static void load_studio_url(void) {
     fclose(f);
 }
 
+static void *zen_vol_worker(void *arg) {
+    int target = (int)(intptr_t)arg;
+    pid_t pid = fork();
+    if (pid == 0) {
+        int dn = open("/dev/null", O_WRONLY);
+        if (dn >= 0) { dup2(dn, STDOUT_FILENO); dup2(dn, STDERR_FILENO); close(dn); }
+        char vs[16];
+        snprintf(vs, sizeof(vs), "%d", target);
+        execl("/var/upgrade/mp_cli", "mp_cli", "vol", vs, (char *)NULL);
+        _exit(127);
+    }
+    if (pid > 0) waitpid(pid, NULL, 0);
+    return NULL;
+}
+
 static int query_or_set_vol(int set_new, int target_vol) {
-    char cmd[64];
     if (set_new) {
         if (target_vol < 0) target_vol = 0;
         if (target_vol > 40) target_vol = 40;
-        snprintf(cmd, sizeof(cmd), "/var/upgrade/mp_cli vol %d", target_vol);
-    } else {
-        snprintf(cmd, sizeof(cmd), "/var/upgrade/mp_cli vol");
+        g_sys_vol = target_vol;
+        pthread_t th;
+        pthread_attr_t attr;
+        pthread_attr_init(&attr);
+        pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+        pthread_create(&th, &attr, zen_vol_worker, (void *)(intptr_t)target_vol);
+        pthread_attr_destroy(&attr);
+        return g_sys_vol;
     }
-    FILE *fp = popen(cmd, "r");
+    FILE *fp = popen("/var/upgrade/mp_cli vol", "r");
     if (!fp) return g_sys_vol;
     char buf[64] = {0};
     if (fgets(buf, sizeof(buf), fp)) {
@@ -170,9 +192,31 @@ static void make_lrc_path(const char *mp3_path, char *out, size_t cap) {
     }
 }
 
-static int song_exists(const char *path) {
-    for (int i = 0; i < g_song_count; i++) {
-        if (strcmp(g_songs[i].path, path) == 0) return 1;
+typedef struct {
+    SongItem *items;
+    int count;
+    dev_t seen_dir_dev[64];
+    ino_t seen_dir_ino[64];
+    int seen_dir_cnt;
+} ScanCtx;
+
+static int song_exists(const ScanCtx *ctx, const char *path, dev_t dev, ino_t ino) {
+    for (int i = 0; i < ctx->count; i++) {
+        if (strcasecmp(ctx->items[i].path, path) == 0) return 1;
+        if (ino != 0 && ctx->items[i].ino == ino && ctx->items[i].dev == dev) return 1;
+    }
+    return 0;
+}
+
+static int dir_already_seen(ScanCtx *ctx, dev_t dev, ino_t ino) {
+    if (ino == 0) return 0;
+    for (int i = 0; i < ctx->seen_dir_cnt; i++) {
+        if (ctx->seen_dir_ino[i] == ino && ctx->seen_dir_dev[i] == dev) return 1;
+    }
+    if (ctx->seen_dir_cnt < 64) {
+        ctx->seen_dir_dev[ctx->seen_dir_cnt] = dev;
+        ctx->seen_dir_ino[ctx->seen_dir_cnt] = ino;
+        ctx->seen_dir_cnt++;
     }
     return 0;
 }
@@ -196,12 +240,16 @@ static int skip_scan_dir(const char *name) {
            strcasecmp(name, "wechat") == 0;
 }
 
-static void scan_dir_mp3(const char *dir, int depth) {
-    if (depth < 0 || g_song_count >= MAX_SONGS) return;
+static void scan_dir_mp3(ScanCtx *ctx, const char *dir, int depth) {
+    if (depth < 0 || ctx->count >= MAX_SONGS) return;
+    struct stat dst;
+    if (stat(dir, &dst) != 0 || !S_ISDIR(dst.st_mode)) return;
+    if (dir_already_seen(ctx, dst.st_dev, dst.st_ino)) return;
+
     DIR *d = opendir(dir);
     if (!d) return;
     struct dirent *ent;
-    while ((ent = readdir(d)) != NULL && g_song_count < MAX_SONGS) {
+    while ((ent = readdir(d)) != NULL && ctx->count < MAX_SONGS) {
         const char *nm = ent->d_name;
         if (nm[0] == '.') continue; /* skip ., .., and macOS ._* AppleDouble files */
         char full[320];
@@ -210,16 +258,18 @@ static void scan_dir_mp3(const char *dir, int depth) {
         struct stat st;
         if (stat(full, &st) != 0) continue;
         if (S_ISDIR(st.st_mode)) {
-            if (depth > 0 && !skip_scan_dir(nm)) scan_dir_mp3(full, depth - 1);
+            if (depth > 0 && !skip_scan_dir(nm)) scan_dir_mp3(ctx, full, depth - 1);
             continue;
         }
         if (!S_ISREG(st.st_mode) || st.st_size < 256) continue;
         size_t n = strlen(nm);
         if (n > 4 && strcasecmp(nm + n - 4, ".mp3") == 0) {
-            if (song_exists(full)) continue;
-            SongItem *s = &g_songs[g_song_count++];
+            if (song_exists(ctx, full, st.st_dev, st.st_ino)) continue;
+            SongItem *s = &ctx->items[ctx->count++];
             copy_utf8_stem(s->title, sizeof(s->title), nm, n - 4);
             snprintf(s->path, sizeof(s->path), "%s", full);
+            s->dev = st.st_dev;
+            s->ino = st.st_ino;
             char lrc_p[320];
             make_lrc_path(full, lrc_p, sizeof(lrc_p));
             s->has_lrc = (access(lrc_p, R_OK) == 0) ? 1 : 0;
@@ -291,37 +341,51 @@ static void ensure_tf_mounted_quick(void) {
 static void scan_songs(void) {
     ensure_tf_mounted_quick();
     char prev_path[320] = "";
+    pthread_mutex_lock(&g_zlock);
     if (g_song_idx >= 0 && g_song_idx < g_song_count) {
         snprintf(prev_path, sizeof(prev_path), "%s", g_songs[g_song_idx].path);
     }
+    pthread_mutex_unlock(&g_zlock);
 
-    g_song_count = 0;
+    SongItem *tmp = (SongItem *)calloc(MAX_SONGS, sizeof(SongItem));
+    if (!tmp) return;
+    ScanCtx ctx;
+    memset(&ctx, 0, sizeof(ctx));
+    ctx.items = tmp;
+
     const char *dirs[5] = {"/mnt/card/Music", "/mnt/card/music", "/mnt/udisk/music", "/mnt/card", "/mnt/udisk"};
     for (int di = 0; di < 5; di++) {
-        scan_dir_mp3(dirs[di], di < 3 ? 3 : 2);
+        scan_dir_mp3(&ctx, dirs[di], di < 3 ? 3 : 2);
     }
-    if (g_song_count > 1) {
-        qsort(g_songs, (size_t)g_song_count, sizeof(SongItem), cmp_song);
+    if (ctx.count > 1) {
+        qsort(ctx.items, (size_t)ctx.count, sizeof(SongItem), cmp_song);
     }
-    if (g_song_count == 0) {
-        snprintf(g_songs[0].title, sizeof(g_songs[0].title), "内置示例音频 (请上传 MP3)");
-        snprintf(g_songs[0].path, sizeof(g_songs[0].path), "/var/upgrade/use_limit_exhausted.mp3");
-        g_songs[0].has_lrc = 0;
-        g_song_count = 1;
+    if (ctx.count == 0) {
+        snprintf(ctx.items[0].title, sizeof(ctx.items[0].title), "内置示例音频 (请上传 MP3)");
+        snprintf(ctx.items[0].path, sizeof(ctx.items[0].path), "/var/upgrade/use_limit_exhausted.mp3");
+        ctx.items[0].has_lrc = 0;
+        ctx.count = 1;
     }
-    int matched = 0;
+
+    int new_idx = 0;
     if (prev_path[0]) {
-        for (int i = 0; i < g_song_count; i++) {
-            if (strcmp(g_songs[i].path, prev_path) == 0) {
-                g_song_idx = i;
-                matched = 1;
+        for (int i = 0; i < ctx.count; i++) {
+            if (strcasecmp(ctx.items[i].path, prev_path) == 0) {
+                new_idx = i;
                 break;
             }
         }
     }
-    if (!matched && g_song_idx >= g_song_count) g_song_idx = 0;
+
+    pthread_mutex_lock(&g_zlock);
+    memcpy(g_songs, ctx.items, (size_t)ctx.count * sizeof(SongItem));
+    g_song_count = ctx.count;
+    g_song_idx = (new_idx >= 0 && new_idx < g_song_count) ? new_idx : 0;
+    pthread_mutex_unlock(&g_zlock);
+
     fprintf(stderr, "Music: scanned %d songs (first=%s)\n",
-            g_song_count, g_song_count > 0 ? g_songs[0].path : "none");
+            ctx.count, ctx.count > 0 ? ctx.items[0].path : "none");
+    free(tmp);
 }
 
 static int cmp_lrc(const void *a, const void *b) {
@@ -343,7 +407,11 @@ static void load_lrc_for_song(const char *mp3_path) {
     FILE *f = fopen(lrc_path, "r");
     if (!f) return;
 
-    LrcLine temp[MAX_LRC];
+    LrcLine *temp = (LrcLine *)calloc(MAX_LRC, sizeof(LrcLine));
+    if (!temp) {
+        fclose(f);
+        return;
+    }
     int count = 0;
     char line[320];
     while (fgets(line, sizeof(line), f) && count < MAX_LRC) {
@@ -388,6 +456,7 @@ static void load_lrc_for_song(const char *mp3_path) {
     g_cur_lrc = 0;
     if (count > 0) snprintf(g_lrc_status, sizeof(g_lrc_status), "已加载同步歌词 (%d 句)", count);
     pthread_mutex_unlock(&g_zlock);
+    free(temp);
 }
 
 typedef struct {
@@ -445,10 +514,13 @@ static void *lrc_fetch_thread(void *arg) {
                 fclose(wf);
             }
             load_lrc_for_song(req->mp3_path);
-            if (req->song_idx >= 0 && req->song_idx < g_song_count) {
-                g_songs[req->song_idx].has_lrc = 1;
-            }
             pthread_mutex_lock(&g_zlock);
+            for (int i = 0; i < g_song_count; i++) {
+                if (strcasecmp(g_songs[i].path, req->mp3_path) == 0) {
+                    g_songs[i].has_lrc = 1;
+                    break;
+                }
+            }
             snprintf(g_lrc_status, sizeof(g_lrc_status), "已自动搜到并缓存同步歌词");
             g_lrc_dirty = 1;
             pthread_mutex_unlock(&g_zlock);
@@ -469,11 +541,17 @@ static void *lrc_fetch_thread(void *arg) {
 }
 
 static void start_lrc_fetch_for(int song_idx, int force) {
-    if (song_idx < 0 || song_idx >= g_song_count) return;
-    if (strncmp(g_songs[song_idx].path, "/var/upgrade/", 13) == 0) return;
+    char title_cp[96] = "", path_cp[320] = "";
+    pthread_mutex_lock(&g_zlock);
+    if (song_idx >= 0 && song_idx < g_song_count) {
+        snprintf(title_cp, sizeof(title_cp), "%s", g_songs[song_idx].title);
+        snprintf(path_cp, sizeof(path_cp), "%s", g_songs[song_idx].path);
+    }
+    pthread_mutex_unlock(&g_zlock);
+    if (!path_cp[0] || strncmp(path_cp, "/var/upgrade/", 13) == 0) return;
 
     char lrc_path[320];
-    make_lrc_path(g_songs[song_idx].path, lrc_path, sizeof(lrc_path));
+    make_lrc_path(path_cp, lrc_path, sizeof(lrc_path));
     if (!force && access(lrc_path, R_OK) == 0) return;
 
     LrcReq *req = (LrcReq *)malloc(sizeof(LrcReq));
@@ -483,9 +561,9 @@ static void start_lrc_fetch_for(int song_idx, int force) {
     g_lrc_req_seq++;
     req->seq = g_lrc_req_seq;
     req->song_idx = song_idx;
-    snprintf(req->title, sizeof(req->title), "%s", g_songs[song_idx].title);
-    snprintf(req->mp3_path, sizeof(req->mp3_path), "%s", g_songs[song_idx].path);
-    snprintf(g_lrc_status, sizeof(g_lrc_status), "正在全网匹配《%s》歌词...", g_songs[song_idx].title);
+    snprintf(req->title, sizeof(req->title), "%s", title_cp);
+    snprintf(req->mp3_path, sizeof(req->mp3_path), "%s", path_cp);
+    snprintf(g_lrc_status, sizeof(g_lrc_status), "正在全网匹配《%s》歌词...", title_cp);
     g_lrc_fetching = 1;
     g_lrc_dirty = 1;
     pthread_mutex_unlock(&g_zlock);
@@ -587,11 +665,22 @@ static int zen_spawn_sink(int hz) {
     }
     close(pfd[0]);
     if (pid < 0) { close(pfd[1]); return -1; }
+    {
+        int fl = fcntl(pfd[1], F_GETFL, 0);
+        if (fl >= 0) fcntl(pfd[1], F_SETFL, fl | O_NONBLOCK);
+    }
     pthread_mutex_lock(&g_zlock);
     g_zen_pid = pid;
     g_zen_fd = pfd[1];
     pthread_mutex_unlock(&g_zlock);
     return 0;
+}
+
+static void zen_signal_sink(void) {
+    pthread_mutex_lock(&g_zlock);
+    pid_t pid = g_zen_pid;
+    pthread_mutex_unlock(&g_zlock);
+    if (pid > 0) kill(pid, SIGTERM);
 }
 
 static void zen_close_sink(void) {
@@ -604,9 +693,9 @@ static void zen_close_sink(void) {
     if (fd >= 0) close(fd);
     if (pid > 0) {
         kill(pid, SIGTERM);
-        for (int i = 0; i < 12; i++) {
+        for (int i = 0; i < 6; i++) {
             if (waitpid(pid, NULL, WNOHANG) > 0) return;
-            usleep(80000);
+            usleep(50000);
         }
         kill(pid, SIGKILL);
         waitpid(pid, NULL, 0);
@@ -621,8 +710,16 @@ static int zen_write_pcm(const int16_t *pcm, int samples) {
     const uint8_t *p = (const uint8_t *)pcm;
     int rem = samples * 2;
     while (rem > 0 && !g_zen_stop) {
+        struct pollfd pfd = {fd, POLLOUT, 0};
+        int pr = poll(&pfd, 1, 60);
+        if (pr == 0) continue;
+        if (pr < 0) {
+            if (errno == EINTR) continue;
+            return -1;
+        }
+        if (pfd.revents & (POLLERR | POLLHUP | POLLNVAL)) return -1;
         ssize_t n = write(fd, p, (size_t)rem);
-        if (n < 0 && errno == EINTR) continue;
+        if (n < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)) continue;
         if (n <= 0) return -1;
         p += n;
         rem -= (int)n;
@@ -678,10 +775,18 @@ static void *zen_worker(void *arg) {
         int consec_fail = 0;
 
         while (!g_zen_stop && mbuf && pcm) {
-            int cur_idx = g_song_idx;
-            if (cur_idx < 0 || cur_idx >= g_song_count) cur_idx = 0;
-            char path[320];
-            snprintf(path, sizeof(path), "%s", g_songs[cur_idx].path);
+            int cur_idx = 0;
+            int cnt_now = 0;
+            char path[320] = "";
+            pthread_mutex_lock(&g_zlock);
+            cnt_now = g_song_count;
+            if (cnt_now > 0) {
+                if (g_song_idx < 0 || g_song_idx >= cnt_now) g_song_idx = 0;
+                cur_idx = g_song_idx;
+                snprintf(path, sizeof(path), "%s", g_songs[cur_idx].path);
+            }
+            pthread_mutex_unlock(&g_zlock);
+            if (cnt_now <= 0 || !path[0]) break;
 
             load_lrc_for_song(path);
             if (g_lrc_count == 0) start_lrc_fetch_for(cur_idx, 0);
@@ -692,8 +797,14 @@ static void *zen_worker(void *arg) {
             FILE *fp = fopen(path, "rb");
             if (!fp) {
                 consec_fail++;
-                if (consec_fail >= g_song_count || g_song_count <= 1) break;
-                g_song_idx = (g_song_idx + 1) % g_song_count;
+                pthread_mutex_lock(&g_zlock);
+                cnt_now = g_song_count;
+                if (consec_fail >= cnt_now || cnt_now <= 1) {
+                    pthread_mutex_unlock(&g_zlock);
+                    break;
+                }
+                g_song_idx = (g_song_idx + 1) % cnt_now;
+                pthread_mutex_unlock(&g_zlock);
                 usleep(100000);
                 continue;
             }
@@ -786,28 +897,35 @@ static void *zen_worker(void *arg) {
 
             if (!decoded_any) {
                 consec_fail++;
-                if (consec_fail >= g_song_count || g_song_count <= 1) {
-                    pthread_mutex_lock(&g_zlock);
+                pthread_mutex_lock(&g_zlock);
+                int cnt2 = g_song_count;
+                if (consec_fail >= cnt2 || cnt2 <= 1) {
                     snprintf(g_lrc_status, sizeof(g_lrc_status), "该音频文件无法解码，请检查格式");
                     g_lrc_dirty = 1;
                     pthread_mutex_unlock(&g_zlock);
                     break;
                 }
-                g_song_idx = (g_song_idx + 1) % g_song_count;
+                g_song_idx = (g_song_idx + 1) % cnt2;
                 g_lrc_dirty = 1;
+                pthread_mutex_unlock(&g_zlock);
                 usleep(120000);
                 continue;
             }
 
             /* Advance according to g_play_mode */
-            if (g_play_mode == 1 || g_song_count <= 1) {
+            pthread_mutex_lock(&g_zlock);
+            int cnt3 = g_song_count;
+            if (g_play_mode == 1 || cnt3 <= 1) {
+                pthread_mutex_unlock(&g_zlock);
                 usleep(120000);
             } else if (g_play_mode == 2) {
-                int nxt = rand() % g_song_count;
-                if (nxt == g_song_idx) nxt = (nxt + 1) % g_song_count;
+                int nxt = rand() % cnt3;
+                if (nxt == g_song_idx) nxt = (nxt + 1) % cnt3;
                 g_song_idx = nxt;
+                pthread_mutex_unlock(&g_zlock);
             } else {
-                g_song_idx = (g_song_idx + 1) % g_song_count;
+                g_song_idx = (g_song_idx + 1) % cnt3;
+                pthread_mutex_unlock(&g_zlock);
             }
             g_lrc_dirty = 1;
         }
@@ -821,11 +939,13 @@ static void *zen_worker(void *arg) {
 
 static void zen_stop_all(void) {
     g_zen_stop = 1;
-    zen_close_sink();
+    /* 先通知子进程退出并等工作线程 join 完成，再关 fd，彻底消除写 fd 竞态 */
+    zen_signal_sink();
     if (g_zen_th_valid) {
         pthread_join(g_zen_th, NULL);
         g_zen_th_valid = 0;
     }
+    zen_close_sink();
     g_zen_playing = 0;
     pthread_mutex_lock(&g_zlock);
     memset(g_vis_bands, 0, sizeof(g_vis_bands));
@@ -876,10 +996,13 @@ void zen_pause_if_playing(void) { if (g_zen_playing) zen_stop_all(); }
 
 void zen_play_file(const char *path) {
     if (!path || !path[0]) return;
+    /* 先停播再重扫，彻底消除后台 zen_worker 切歌 % g_song_count 除零或越界竞态 */
+    zen_stop_all();
     scan_songs();
+    pthread_mutex_lock(&g_zlock);
     int found = -1;
     for (int i = 0; i < g_song_count; i++) {
-        if (strcmp(g_songs[i].path, path) == 0) { found = i; break; }
+        if (strcasecmp(g_songs[i].path, path) == 0) { found = i; break; }
     }
     if (found < 0) {
         found = (g_song_count < MAX_SONGS) ? g_song_count++ : (MAX_SONGS - 1);
@@ -889,11 +1012,15 @@ void zen_play_file(const char *path) {
         if (blen > 4 && strcasecmp(base + blen - 4, ".mp3") == 0) blen -= 4;
         copy_utf8_stem(g_songs[found].title, sizeof(g_songs[found].title), base, blen);
         snprintf(g_songs[found].path, sizeof(g_songs[found].path), "%s", path);
+        struct stat st;
+        if (stat(path, &st) == 0) { g_songs[found].dev = st.st_dev; g_songs[found].ino = st.st_ino; }
+        else { g_songs[found].dev = 0; g_songs[found].ino = 0; }
         char lrc_p[320];
         make_lrc_path(path, lrc_p, sizeof(lrc_p));
         g_songs[found].has_lrc = (access(lrc_p, R_OK) == 0) ? 1 : 0;
     }
     g_song_idx = found;
+    pthread_mutex_unlock(&g_zlock);
     g_tab = 0;
     g_fs = 0;
     g_last_touch_ms = 0;
@@ -972,13 +1099,17 @@ void zen_handle_event(AppState *st, const TouchEvent *ev) {
         }
     } else if (g_tab == 0) {
         if (ev->type == TOUCH_SWIPE_LEFT) {
-            g_song_idx = (g_song_idx + 1) % g_song_count;
+            pthread_mutex_lock(&g_zlock);
+            if (g_song_count > 0) g_song_idx = (g_song_idx + 1) % g_song_count;
+            pthread_mutex_unlock(&g_zlock);
             zen_start(1, st->now_ms);
             st->need_redraw = 1;
             return;
         }
         if (ev->type == TOUCH_SWIPE_RIGHT) {
-            g_song_idx = (g_song_idx - 1 + g_song_count) % g_song_count;
+            pthread_mutex_lock(&g_zlock);
+            if (g_song_count > 0) g_song_idx = (g_song_idx - 1 + g_song_count) % g_song_count;
+            pthread_mutex_unlock(&g_zlock);
             zen_start(1, st->now_ms);
             st->need_redraw = 1;
             return;
@@ -1040,13 +1171,17 @@ void zen_handle_event(AppState *st, const TouchEvent *ev) {
         } else if (rect_contains(btns[1], ev->x, ev->y)) {
             g_play_mode = (g_play_mode + 1) % 3;
         } else if (rect_contains(btns[2], ev->x, ev->y)) {
-            g_song_idx = (g_song_idx - 1 + g_song_count) % g_song_count;
+            pthread_mutex_lock(&g_zlock);
+            if (g_song_count > 0) g_song_idx = (g_song_idx - 1 + g_song_count) % g_song_count;
+            pthread_mutex_unlock(&g_zlock);
             zen_start(1, st->now_ms);
         } else if (rect_contains(btns[3], ev->x, ev->y)) {
             if (g_zen_playing && g_play_worker_mode == 1) zen_stop_all();
             else zen_start(1, st->now_ms);
         } else if (rect_contains(btns[4], ev->x, ev->y)) {
-            g_song_idx = (g_song_idx + 1) % g_song_count;
+            pthread_mutex_lock(&g_zlock);
+            if (g_song_count > 0) g_song_idx = (g_song_idx + 1) % g_song_count;
+            pthread_mutex_unlock(&g_zlock);
             zen_start(1, st->now_ms);
         } else if (rect_contains(btns[5], ev->x, ev->y)) {
             start_lrc_fetch_for(g_song_idx, 1);
@@ -1122,9 +1257,9 @@ void zen_tick(AppState *st) {
         st->need_redraw = 1;
     }
 
-    /* Auto-hide the UI while something is playing */
+    /* 仅音乐播放页在播放音乐时自动进黑胶全屏；白噪音模式或歌曲列表绝不进黑胶全屏 */
     if (g_last_touch_ms == 0) g_last_touch_ms = st->now_ms;
-    if (!g_zen_playing) {
+    if (!g_zen_playing || g_play_worker_mode != 1 || g_tab != 0) {
         if (g_fs) { g_fs = 0; st->need_redraw = 1; }
         g_last_touch_ms = st->now_ms;
         return;
@@ -1179,29 +1314,33 @@ static void render_vinyl_and_lyrics(Rect stage, int angle, int energy,
     gfx_draw_line(pivot_x, pivot_y, tip_x, tip_y, 3, rgb565(203, 213, 225));
     gfx_fill_circle(tip_x, tip_y, 4, COL_CYAN);
 
-    /* Right side: Title + Meta + Synced 3-line Lyrics */
+    /* Right side: Title + Meta + Synced 3-line Lyrics (全部加 clip 防超框) */
     int tx = stage.x + 258;
     int tw = stage.w - 274;
+    gfx_set_clip(tx - 8, stage.y + 8, tw + 12, stage.h - 16);
     gfx_draw_text(tx, stage.y + 16, title, 26, COL_TEXT);
-    gfx_draw_text(tx, stage.y + 48, sub_info, 17, COL_MUTED);
+    gfx_draw_text(tx, stage.y + 48, sub_info, 16, COL_MUTED);
 
     if (lrc_cnt > 0) {
-        if (prev_t[0]) gfx_draw_text(tx, stage.y + 84, prev_t, 19, COL_MUTED);
+        if (prev_t[0]) gfx_draw_text(tx, stage.y + 84, prev_t, 18, COL_MUTED);
         gfx_fill_round_rect(tx - 8, stage.y + 114, tw + 8, 44, 10, UI->accent_soft);
-        gfx_draw_text(tx, stage.y + 122, cur_t, 24, UI->accent);
-        if (next_t[0]) gfx_draw_text(tx, stage.y + 168, next_t, 19, COL_MUTED);
+        gfx_draw_text(tx, stage.y + 122, cur_t, 22, UI->accent);
+        if (next_t[0]) gfx_draw_text(tx, stage.y + 168, next_t, 18, COL_MUTED);
         (void)cur_lrc;
     } else {
-        gfx_draw_text(tx, stage.y + 106, cur_t[0] ? cur_t : "开心听儿歌 · 快乐陪伴", 21, COL_CYAN);
-        gfx_draw_text(tx, stage.y + 144, "切换下方「歌曲列表」可选全部 100 首儿歌", 17, COL_MUTED);
+        gfx_draw_text(tx, stage.y + 106, cur_t[0] ? cur_t : "开心听儿歌 · 快乐陪伴", 20, COL_CYAN);
+        gfx_draw_text(tx, stage.y + 144, "点击上方「歌曲列表」可选全部儿歌", 16, COL_MUTED);
     }
+    gfx_reset_clip();
 }
 
 static void render_spectrum_and_lyrics(Rect stage, const int bands[VIS_BANDS], const int peaks[VIS_BANDS],
                                        const char *title, const char *cur_t, const char *next_t) {
-    gfx_draw_text(stage.x + 18, stage.y + 12, title, 23, COL_TEXT);
-    gfx_draw_text(stage.x + 18, stage.y + 44, cur_t[0] ? cur_t : "正在播放音乐 · 实时音频频谱", 24, COL_CYAN);
-    if (next_t[0]) gfx_draw_text(stage.x + 18, stage.y + 76, next_t, 17, COL_MUTED);
+    gfx_set_clip(stage.x + 14, stage.y + 6, stage.w - 28, 102);
+    gfx_draw_text(stage.x + 18, stage.y + 12, title, 22, COL_TEXT);
+    gfx_draw_text(stage.x + 18, stage.y + 44, cur_t[0] ? cur_t : "正在播放音乐 · 实时音频频谱", 22, COL_CYAN);
+    if (next_t[0]) gfx_draw_text(stage.x + 18, stage.y + 76, next_t, 16, COL_MUTED);
+    gfx_reset_clip();
 
     int gx = stage.x + 18;
     int gw = stage.w - 36;
@@ -1230,8 +1369,10 @@ static void render_spectrum_and_lyrics(Rect stage, const int bands[VIS_BANDS], c
 
 static void render_waveform_and_lyrics(Rect stage, const int8_t wave[VIS_WAVE_PTS],
                                        const char *title, const char *cur_t, const char *sub_info) {
-    gfx_draw_text(stage.x + 18, stage.y + 12, title, 23, COL_TEXT);
-    gfx_draw_text(stage.x + 18, stage.y + 42, sub_info, 17, COL_MUTED);
+    gfx_set_clip(stage.x + 14, stage.y + 6, stage.w - 28, 70);
+    gfx_draw_text(stage.x + 18, stage.y + 12, title, 22, COL_TEXT);
+    gfx_draw_text(stage.x + 18, stage.y + 42, sub_info, 16, COL_MUTED);
+    gfx_reset_clip();
 
     int cy = stage.y + 132;
     gfx_draw_line(stage.x + 18, cy, stage.x + stage.w - 18, cy, 1, rgb565(45, 62, 92));
@@ -1246,36 +1387,39 @@ static void render_waveform_and_lyrics(Rect stage, const int8_t wave[VIS_WAVE_PT
         gfx_draw_line(x0, y0 + 8, x1, y1 + 8, 2, COL_PURPLE);
         gfx_draw_line(x0, y0, x1, y1, 3, COL_CYAN);
     }
+    gfx_set_clip(stage.x + 16, stage.y + stage.h - 48, stage.w - 32, 40);
     gfx_draw_text_centered((Rect){stage.x + 16, stage.y + stage.h - 46, stage.w - 32, 36},
-                           cur_t[0] ? cur_t : "实时流光声波模式 (点舞台切换动效)", 22, COL_AMBER);
+                           cur_t[0] ? cur_t : "实时流光声波模式 (点舞台切换动效)", 20, COL_AMBER);
+    gfx_reset_clip();
 }
 
-static void render_full_lyrics(Rect stage, int lrc_cnt, int cur_lrc, const int bands[VIS_BANDS],
-                               const char *title, const char *fallback) {
-    gfx_draw_text_centered((Rect){stage.x + 12, stage.y + 8, stage.w - 24, 30}, title, 21, COL_AMBER);
+static void render_full_lyrics(Rect stage, int lrc_cnt, const char lrc_5[5][96], const int lrc_5_ok[5],
+                               const int bands[VIS_BANDS], const char *title, const char *fallback) {
+    gfx_set_clip(stage.x + 12, stage.y + 6, stage.w - 24, stage.h - 12);
+    gfx_draw_text_centered((Rect){stage.x + 12, stage.y + 8, stage.w - 24, 30}, title, 20, COL_AMBER);
     if (lrc_cnt > 0) {
         int y_slots[5] = {46, 78, 114, 158, 190};
-        for (int off = -2; off <= 2; off++) {
-            int li = cur_lrc + off;
-            if (li < 0 || li >= lrc_cnt) continue;
-            int idx = off + 2;
+        for (int idx = 0; idx < 5; idx++) {
+            if (!lrc_5_ok[idx]) continue;
+            int off = idx - 2;
             if (off == 0) {
                 gfx_fill_round_rect(stage.x + 28, stage.y + y_slots[idx] - 4,
                                     stage.w - 56, 38, 10, UI->accent_soft);
                 gfx_draw_text_centered((Rect){stage.x + 28, stage.y + y_slots[idx] - 4, stage.w - 56, 38},
-                                       g_lrc[li].text, 25, UI->accent);
+                                       lrc_5[idx], 23, UI->accent);
             } else {
                 uint16_t c = (off == -1 || off == 1) ? COL_TEXT : COL_MUTED;
                 gfx_draw_text_centered((Rect){stage.x + 24, stage.y + y_slots[idx], stage.w - 48, 28},
-                                       g_lrc[li].text, 19, c);
+                                       lrc_5[idx], 18, c);
             }
         }
     } else {
         gfx_draw_text_centered((Rect){stage.x + 20, stage.y + 84, stage.w - 40, 40},
-                               fallback[0] ? fallback : "开心听儿歌 · 快乐陪伴", 22, COL_CYAN);
+                               fallback[0] ? fallback : "开心听儿歌 · 快乐陪伴", 21, COL_CYAN);
         gfx_draw_text_centered((Rect){stage.x + 20, stage.y + 130, stage.w - 40, 32},
-                               "左右切歌或点击右上「歌曲列表」选曲", 18, COL_MUTED);
+                               "左右切歌或点击上方「歌曲列表」选曲", 17, COL_MUTED);
     }
+    gfx_reset_clip();
     /* Subtle bottom bass strip */
     int gw = stage.w - 40;
     int step = gw / VIS_BANDS;
@@ -1321,6 +1465,9 @@ static void zen_render_fullscreen(AppState *st) {
     gfx_clear(rgb565(4, 6, 12));
 
     char prev_t[96] = "", cur_t[96] = "", next_t[96] = "", lstat[96] = "";
+    char lrc_5[5][96];
+    int lrc_5_ok[5] = {0, 0, 0, 0, 0};
+    char raw_title[96] = "";
     int bands[VIS_BANDS], peaks[VIS_BANDS];
     int8_t wave[VIS_WAVE_PTS];
     int lrc_cnt = 0, cur_lrc = 0, energy = 0, angle = 0;
@@ -1333,6 +1480,16 @@ static void zen_render_fullscreen(AppState *st) {
         if (cur_lrc > 0) snprintf(prev_t, sizeof(prev_t), "%s", g_lrc[cur_lrc - 1].text);
         snprintf(cur_t, sizeof(cur_t), "%s", g_lrc[cur_lrc].text);
         if (cur_lrc + 1 < lrc_cnt) snprintf(next_t, sizeof(next_t), "%s", g_lrc[cur_lrc + 1].text);
+        for (int k = 0; k < 5; k++) {
+            int li = cur_lrc - 2 + k;
+            if (li >= 0 && li < lrc_cnt) {
+                snprintf(lrc_5[k], sizeof(lrc_5[k]), "%s", g_lrc[li].text);
+                lrc_5_ok[k] = 1;
+            }
+        }
+    }
+    if (g_song_idx >= 0 && g_song_idx < g_song_count) {
+        snprintf(raw_title, sizeof(raw_title), "%s", g_songs[g_song_idx].title);
     }
     snprintf(lstat, sizeof(lstat), "%s", g_lrc_status);
     memcpy(bands, g_vis_bands, sizeof(bands));
@@ -1344,7 +1501,7 @@ static void zen_render_fullscreen(AppState *st) {
     tot_ms = g_total_play_ms;
     pthread_mutex_unlock(&g_zlock);
 
-    const char *title = strip_num_prefix(g_songs[g_song_idx].title);
+    const char *title = strip_num_prefix(raw_title);
     const char *line = cur_t[0] ? cur_t : (lstat[0] ? lstat : title);
     (void)energy;
 
@@ -1370,8 +1527,10 @@ static void zen_render_fullscreen(AppState *st) {
             int pk = (peaks[i % VIS_BANDS] * maxh) / 100;
             if (pk > 0) gfx_fill_round_rect(x, base - pk - 4, bw, 3, 1, rgb565(220, 240, 255));
         }
-        gfx_draw_text_centered((Rect){20, 92, w - 40, 42}, line, 30, fs_cur);
-        if (next_t[0]) gfx_draw_text_centered((Rect){20, 140, w - 40, 28}, next_t, 20, fs_near);
+        gfx_set_clip(20, 84, w - 40, 96);
+        gfx_draw_text_centered((Rect){20, 92, w - 40, 42}, line, 26, fs_cur);
+        if (next_t[0]) gfx_draw_text_centered((Rect){20, 140, w - 40, 28}, next_t, 19, fs_near);
+        gfx_reset_clip();
     } else if (g_vis_mode == 2) {
         /* Waveform ribbon across the screen */
         int mid = h / 2 + 40;
@@ -1385,42 +1544,51 @@ static void zen_render_fullscreen(AppState *st) {
             uint16_t c = rgb565(80, 170, 240);
             gfx_fill_rect(x, mid - len, step - 2, len * 2 + 2, c);
         }
-        gfx_draw_text_centered((Rect){20, 100, w - 40, 42}, line, 30, fs_cur);
-        if (next_t[0]) gfx_draw_text_centered((Rect){20, 148, w - 40, 28}, next_t, 20, fs_near);
+        gfx_set_clip(20, 92, w - 40, 96);
+        gfx_draw_text_centered((Rect){20, 100, w - 40, 42}, line, 26, fs_cur);
+        if (next_t[0]) gfx_draw_text_centered((Rect){20, 148, w - 40, 28}, next_t, 19, fs_near);
+        gfx_reset_clip();
     } else if (g_vis_mode == 3) {
         /* Lyrics only */
         int cy = h / 2 - 40;
-        int shown = 5;
-        int start = cur_lrc - 2;
-        for (int k = 0; k < shown; k++) {
-            int li = start + k;
-            if (li < 0 || li >= lrc_cnt) continue;
+        gfx_set_clip(24, 60, w - 48, h - 100);
+        for (int k = 0; k < 5; k++) {
+            if (!lrc_5_ok[k]) continue;
             int yy = cy + (k - 2) * 48;
             int dist = k - 2;
             if (dist < 0) dist = -dist;
             if (dist == 0) {
                 gfx_fill_round_rect(36, yy - 4, w - 72, 46, 12, rgb565(18, 30, 50));
-                gfx_draw_text_centered((Rect){40, yy - 2, w - 80, 42}, g_lrc[li].text, 31, fs_cur);
+                gfx_draw_text_centered((Rect){40, yy - 2, w - 80, 42}, lrc_5[k], 27, fs_cur);
             } else {
-                gfx_draw_text_centered((Rect){24, yy + 4, w - 48, 32}, g_lrc[li].text,
-                                       21, dist == 1 ? fs_near : fs_far);
+                gfx_draw_text_centered((Rect){24, yy + 4, w - 48, 32}, lrc_5[k],
+                                       20, dist == 1 ? fs_near : fs_far);
             }
         }
-        if (lrc_cnt == 0) gfx_draw_text_centered((Rect){20, cy, w - 40, 42}, line, 30, fs_cur);
+        if (lrc_cnt == 0) gfx_draw_text_centered((Rect){20, cy, w - 40, 42}, line, 26, fs_cur);
+        gfx_reset_clip();
     } else {
-        /* Vinyl + rolling lyrics */
+        /* Vinyl + rolling lyrics (严格 clip 防覆盖左侧唱片或溢出右屏) */
         fs_draw_glow(232, 268, 150, rgb565(10, 18, 34));
         fs_draw_disc(232, 268, 150, angle);
         int lx = 424;
-        int lw = w - lx - 40;
-        gfx_draw_text_centered((Rect){lx, 148, lw, 30}, prev_t, 20, fs_near);
-        gfx_fill_round_rect(lx - 8, 192, lw + 16, 48, 12, rgb565(18, 30, 50));
-        gfx_draw_text_centered((Rect){lx, 194, lw, 44}, line, 30, fs_cur);
-        gfx_draw_text_centered((Rect){lx, 254, lw, 30}, next_t, 20, fs_near);
+        int lw = w - lx - 32;
+        gfx_set_clip(lx - 8, 136, lw + 16, 180);
+        gfx_draw_text_centered((Rect){lx, 144, lw, 30}, prev_t, 18, fs_near);
+        gfx_fill_round_rect(lx - 8, 184, lw + 16, 62, 12, rgb565(18, 30, 50));
+        if (gfx_measure_text(line, 22) <= lw - 8) {
+            gfx_draw_text_centered((Rect){lx, 186, lw, 58}, line, 22, fs_cur);
+        } else {
+            gfx_draw_text_page((Rect){lx + 4, 190, lw - 8, 52}, line, (int)strlen(line), 0, 18, 4, fs_cur);
+        }
+        gfx_draw_text_centered((Rect){lx, 258, lw, 30}, next_t, 18, fs_near);
+        gfx_reset_clip();
     }
 
     /* Title */
-    gfx_draw_text_centered((Rect){0, 16, w, 34}, title, 24, rgb565(210, 225, 245));
+    gfx_set_clip(24, 12, w - 48, 40);
+    gfx_draw_text_centered((Rect){24, 16, w - 48, 34}, title, 23, rgb565(210, 225, 245));
+    gfx_reset_clip();
 
     /* Thin progress line, no numbers */
     int bar_x = 40, bar_w = w - 80, bar_y = h - 22;
@@ -1466,9 +1634,13 @@ void zen_render(AppState *st) {
         ui_card(stage, 0);
 
         char prev_t[96] = "", cur_t[96] = "", next_t[96] = "", lstat[96] = "";
+        char lrc_5[5][96];
+        int lrc_5_ok[5] = {0, 0, 0, 0, 0};
+        char raw_title[96] = "";
         int bands[VIS_BANDS], peaks[VIS_BANDS];
         int8_t wave[VIS_WAVE_PTS];
         int lrc_cnt = 0, cur_lrc = 0, energy = 0, angle = 0;
+        int song_idx_cp = 0, song_cnt_cp = 0;
 
         pthread_mutex_lock(&g_zlock);
         lrc_cnt = g_lrc_count;
@@ -1477,7 +1649,17 @@ void zen_render(AppState *st) {
             if (cur_lrc > 0) snprintf(prev_t, sizeof(prev_t), "%s", g_lrc[cur_lrc - 1].text);
             snprintf(cur_t, sizeof(cur_t), "%s", g_lrc[cur_lrc].text);
             if (cur_lrc + 1 < lrc_cnt) snprintf(next_t, sizeof(next_t), "%s", g_lrc[cur_lrc + 1].text);
+            for (int k = 0; k < 5; k++) {
+                int li = cur_lrc - 2 + k;
+                if (li >= 0 && li < lrc_cnt) {
+                    snprintf(lrc_5[k], sizeof(lrc_5[k]), "%s", g_lrc[li].text);
+                    lrc_5_ok[k] = 1;
+                }
+            }
         }
+        song_cnt_cp = g_song_count;
+        song_idx_cp = (g_song_idx >= 0 && g_song_idx < g_song_count) ? g_song_idx : 0;
+        if (song_cnt_cp > 0) snprintf(raw_title, sizeof(raw_title), "%s", g_songs[song_idx_cp].title);
         snprintf(lstat, sizeof(lstat), "%s", g_lrc_status);
         memcpy(bands, g_vis_bands, sizeof(bands));
         memcpy(peaks, g_vis_peaks, sizeof(peaks));
@@ -1489,13 +1671,13 @@ void zen_render(AppState *st) {
         char sub_info[96];
         if (g_song_hz > 0) {
             snprintf(sub_info, sizeof(sub_info), "%d/%d · %dHz %dkbps · 音量 %d%%",
-                     g_song_idx + 1, g_song_count, g_song_hz, g_song_bitrate, (g_sys_vol * 100) / 40);
+                     song_idx_cp + 1, song_cnt_cp, g_song_hz, g_song_bitrate, (g_sys_vol * 100) / 40);
         } else {
             snprintf(sub_info, sizeof(sub_info), "%d/%d · %s · 音量 %d%%",
-                     g_song_idx + 1, g_song_count,
+                     song_idx_cp + 1, song_cnt_cp,
                      lstat[0] ? lstat : "本地精选儿歌", (g_sys_vol * 100) / 40);
         }
-        const char *title = strip_num_prefix(g_songs[g_song_idx].title);
+        const char *title = strip_num_prefix(raw_title);
         const char *main_line = cur_t[0] ? cur_t : lstat;
 
         if (g_vis_mode == 0) {
@@ -1506,7 +1688,7 @@ void zen_render(AppState *st) {
         } else if (g_vis_mode == 2) {
             render_waveform_and_lyrics(stage, wave, title, main_line, sub_info);
         } else {
-            render_full_lyrics(stage, lrc_cnt, cur_lrc, bands, title, lstat);
+            render_full_lyrics(stage, lrc_cnt, lrc_5, lrc_5_ok, bands, title, lstat);
         }
 
         /* Progress Bar Row */
@@ -1558,20 +1740,41 @@ void zen_render(AppState *st) {
 
         ui_card(list_box, 0);
         gfx_set_clip(list_box.x + 8, view_y, list_box.w - 22, view_h);
-        for (int i = 0; i < g_song_count; i++) {
+        pthread_mutex_lock(&g_zlock);
+        int scnt = g_song_count;
+        int sidx = g_song_idx;
+        pthread_mutex_unlock(&g_zlock);
+
+        for (int i = 0; i < scnt; i++) {
             int ry = view_y + i * LIST_ROW_STEP - g_scroll_y;
             if (ry + LIST_ROW_H < view_y || ry > view_y + view_h) continue;
-            int sel = (i == g_song_idx);
+            char stitle[96] = "";
+            int shas_lrc = 0;
+            pthread_mutex_lock(&g_zlock);
+            if (i < g_song_count) {
+                snprintf(stitle, sizeof(stitle), "%s", g_songs[i].title);
+                shas_lrc = g_songs[i].has_lrc;
+            }
+            pthread_mutex_unlock(&g_zlock);
+
+            int sel = (i == sidx);
             uint16_t rc = sel ? UI->accent : UI->surface_alt;
             uint16_t tc = sel ? UI->on_accent : UI->ink;
             gfx_fill_round_rect(list_box.x + 12, ry, list_box.w - 34, LIST_ROW_H, 12, rc);
             if (!sel) gfx_stroke_round_rect(list_box.x + 12, ry, list_box.w - 34, LIST_ROW_H, 12, 1, UI->hairline);
 
-            char row_s[112];
-            snprintf(row_s, sizeof(row_s), "%d. %s", i + 1, strip_num_prefix(g_songs[i].title));
-            gfx_draw_text(list_box.x + 24, ry + 15, row_s, 20, tc);
+            int clip_top = (ry > view_y) ? ry : view_y;
+            int clip_bot = (ry + LIST_ROW_H < view_y + view_h) ? (ry + LIST_ROW_H) : (view_y + view_h);
+            int name_w = shas_lrc ? (list_box.w - 144) : (list_box.w - 56);
+            if (clip_bot > clip_top && name_w > 20) {
+                gfx_set_clip(list_box.x + 20, clip_top, name_w, clip_bot - clip_top);
+                char row_s[112];
+                snprintf(row_s, sizeof(row_s), "%d. %s", i + 1, strip_num_prefix(stitle));
+                gfx_draw_text(list_box.x + 24, ry + 15, row_s, 20, tc);
+                gfx_set_clip(list_box.x + 8, view_y, list_box.w - 22, view_h);
+            }
 
-            if (g_songs[i].has_lrc) {
+            if (shas_lrc) {
                 Rect lb = {list_box.x + list_box.w - 108, ry + 11, 72, 32};
                 gfx_fill_round_rect(lb.x, lb.y, lb.w, lb.h, 8, UI->ok);
                 gfx_draw_text_centered(lb, "歌词", 16, UI->on_accent);
@@ -1608,7 +1811,7 @@ void zen_render(AppState *st) {
 
         int wn_on = (g_zen_playing && g_play_worker_mode == 0);
         gfx_fill_round_rect(b_go.x, b_go.y, b_go.w, b_go.h, 14, wn_on ? COL_ROSE : COL_EMERALD);
-        gfx_draw_text_centered(b_go, wn_on ? "停止播放" : "开始助眠", 22, COL_TEXT);
+        gfx_draw_text_centered(b_go, wn_on ? "停止播放" : "开始助眠", 22, rgb565(255, 255, 255));
     }
 }
 

@@ -28,7 +28,7 @@ class _QuietHandler(http.server.SimpleHTTPRequestHandler):
 
 
 class RobotBridge:
-    def __init__(self, robot_ip="192.168.31.33", xwebd_port=8080, telnet_port=23):
+    def __init__(self, robot_ip="192.168.1.50", xwebd_port=8080, telnet_port=23):
         self.robot_ip = robot_ip
         self.xwebd_port = xwebd_port
         self.telnet_port = telnet_port

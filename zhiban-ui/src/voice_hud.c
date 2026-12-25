@@ -293,32 +293,36 @@ void voice_hud_render(uint64_t now_ms) {
     Rect card, btn_barge, btn_stop;
     get_overlay_rects(&card, &btn_barge, &btn_stop);
 
-    /* Shadow border + dark card */
+    /* Shadow border + dark card (always light text on dark surface, independent of kids light theme) */
+    uint16_t hud_white = rgb565(255, 255, 255);
+    uint16_t hud_muted = rgb565(186, 204, 228);
+    uint16_t hud_tip   = rgb565(125, 211, 252);
+
     gfx_fill_round_rect(card.x - 4, card.y - 4, card.w + 8, card.h + 8, 22, rgb565(10, 15, 28));
     gfx_fill_round_rect(card.x, card.y, card.w, card.h, 18, rgb565(22, 32, 52));
-    gfx_stroke_round_rect(card.x, card.y, card.w, card.h, 18, 3, COL_CYAN);
+    gfx_stroke_round_rect(card.x, card.y, card.w, card.h, 18, 3, rgb565(56, 189, 248));
 
     const char *hdr = "小智语音助手";
-    uint16_t hdr_col = COL_BLUE;
+    uint16_t hdr_col = rgb565(37, 99, 235);
     if (g_vstate == VH_PENDING_WAKEUP) {
         hdr = "正在唤醒小智...";
-        hdr_col = COL_CYAN;
+        hdr_col = rgb565(14, 116, 144);
     } else if (g_vstate == VH_CONNECTING) {
         hdr = "正在连接小智云端...";
-        hdr_col = COL_BLUE;
+        hdr_col = rgb565(37, 99, 235);
     } else if (g_vstate == VH_LISTENING) {
         hdr = "正在聆听，请说话...";
-        hdr_col = COL_EMERALD;
+        hdr_col = rgb565(16, 140, 96);
     } else if (g_vstate == VH_SPEAKING) {
         hdr = "小智正在回答";
-        hdr_col = COL_PURPLE;
+        hdr_col = rgb565(109, 40, 217);
     } else if (g_vstate == VH_CLEANING || g_vstate == VH_POST_HOLD) {
         hdr = "本轮对话已结束";
         hdr_col = rgb565(71, 85, 105);
     }
 
     gfx_fill_round_rect(card.x + 14, card.y + 14, card.w - 28, 52, 12, hdr_col);
-    gfx_draw_text(card.x + 30, card.y + 25, hdr, 26, COL_TEXT);
+    gfx_draw_text(card.x + 30, card.y + 25, hdr, 26, hud_white);
 
     /* Animated 7-bar voice wave on right side of header */
     int wx = card.x + card.w - 118;
@@ -329,40 +333,47 @@ void voice_hud_render(uint64_t now_ms) {
             int p = (g_wave_phase + i * 3) % 10;
             amp = 6 + (p < 5 ? p * 4 : (9 - p) * 4);
         }
-        gfx_fill_round_rect(wx + i * 12, wy - amp, 7, amp * 2, 3, COL_TEXT);
+        gfx_fill_round_rect(wx + i * 12, wy - amp, 7, amp * 2, 3, hud_white);
     }
 
     /* Subtitle display */
     Rect text_box = {card.x + 24, card.y + 82, card.w - 48, card.h - 150};
+    gfx_set_clip(text_box.x, text_box.y, text_box.w, text_box.h);
     if (g_tts_text[0] && (g_vstate == VH_SPEAKING || g_vstate == VH_CLEANING || g_vstate == VH_POST_HOLD)) {
         char line[416];
         snprintf(line, sizeof(line), "小智：%s", g_tts_text);
-        gfx_draw_text_page(text_box, line, (int)strlen(line), 0, 26, 8, COL_TEXT);
+        gfx_draw_text_page(text_box, line, (int)strlen(line), 0, 26, 8, hud_white);
     } else if (g_asr_text[0]) {
         char line[416];
         snprintf(line, sizeof(line), "你说：%s", g_asr_text);
         gfx_draw_text_page(text_box, line, (int)strlen(line), 0, 26, 8, rgb565(167, 243, 208));
     } else if (g_vstate == VH_LISTENING) {
-        gfx_draw_text(text_box.x, text_box.y + 18, "请直接对机器人说出你的问题...", 24, COL_MUTED);
+        gfx_draw_text(text_box.x, text_box.y + 18, "请直接对机器人说出你的问题...", 24, hud_muted);
     } else if (g_vstate == VH_PENDING_WAKEUP || g_vstate == VH_CONNECTING) {
-        gfx_draw_text(text_box.x, text_box.y + 18, "语音通道准备中，请稍候...", 24, COL_MUTED);
+        gfx_draw_text(text_box.x, text_box.y + 18, "语音通道准备中，请稍候...", 24, hud_muted);
     }
+    gfx_reset_clip();
 
-    /* Bottom tip, Barge-in button & Abort button */
+    /* Bottom tip (clipped left of barge button), Barge-in button & Abort button */
     {
         extern const char *wakeup_current_label(void);
         char wake_tip[128];
-        snprintf(wake_tip, sizeof(wake_tip), "喊「%s」或点右侧按钮打断/结束", wakeup_current_label());
-        gfx_draw_text(card.x + 22, card.y + card.h - 46, wake_tip, 17, COL_CYAN);
+        snprintf(wake_tip, sizeof(wake_tip), "喊「%s」随时打断", wakeup_current_label());
+        int tip_max_w = btn_barge.x - (card.x + 22) - 10;
+        if (tip_max_w > 40) {
+            gfx_set_clip(card.x + 22, card.y + card.h - 56, tip_max_w, 44);
+            gfx_draw_text(card.x + 22, card.y + card.h - 46, wake_tip, 17, hud_tip);
+            gfx_reset_clip();
+        }
     }
 
     if (g_vstate == VH_SPEAKING || g_vstate == VH_POST_HOLD) {
-        gfx_fill_round_rect(btn_barge.x, btn_barge.y, btn_barge.w, btn_barge.h, 12, COL_EMERALD);
-        gfx_draw_text_centered(btn_barge, (g_vstate == VH_SPEAKING) ? "打断并说话" : "继续说话", 20, COL_TEXT);
+        gfx_fill_round_rect(btn_barge.x, btn_barge.y, btn_barge.w, btn_barge.h, 12, rgb565(16, 140, 96));
+        gfx_draw_text_centered(btn_barge, (g_vstate == VH_SPEAKING) ? "打断并说话" : "继续说话", 20, hud_white);
     }
 
-    gfx_fill_round_rect(btn_stop.x, btn_stop.y, btn_stop.w, btn_stop.h, 12, COL_ROSE);
-    gfx_draw_text_centered(btn_stop, "结束对话", 20, COL_TEXT);
+    gfx_fill_round_rect(btn_stop.x, btn_stop.y, btn_stop.w, btn_stop.h, 12, rgb565(220, 53, 69));
+    gfx_draw_text_centered(btn_stop, "结束对话", 20, hud_white);
 }
 
 void voice_hud_get_texts(char *asr, size_t alen, char *tts, size_t tlen) {

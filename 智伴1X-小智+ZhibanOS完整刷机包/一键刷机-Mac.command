@@ -1,5 +1,6 @@
 #!/bin/bash
 cd "$(dirname "$0")"
+xattr -d com.apple.quarantine "$PWD/platform-tools/adb" 2>/dev/null || true
 export PATH="$PWD/platform-tools:/opt/homebrew/bin:/usr/local/bin:$PATH"
 
 if command -v python3 >/dev/null 2>&1; then

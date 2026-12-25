@@ -2,7 +2,7 @@
 """
 Push macOS CPU, Memory, Load/Temp estimate, and network status to Zhiban 1X UDP :9001.
 Usage:
-  python3 mac_monitor_push.py 192.168.31.33 [--once] [--interval 2]
+  python3 mac_monitor_push.py 192.168.1.50 [--once] [--interval 2]
 """
 
 import argparse
@@ -67,7 +67,7 @@ def get_mac_stats():
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("robot_ip", nargs="?", default="192.168.31.33")
+    ap.add_argument("robot_ip", nargs="?", default="192.168.1.50")
     ap.add_argument("--port", type=int, default=9001)
     ap.add_argument("--interval", type=float, default=2.0)
     ap.add_argument("--once", action="store_true")

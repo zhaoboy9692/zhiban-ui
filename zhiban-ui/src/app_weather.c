@@ -46,6 +46,7 @@ static pthread_mutex_t g_wlock = PTHREAD_MUTEX_INITIALIZER;
 static int g_city_idx = 0;
 static volatile int g_fetching = 0;
 static int g_has_data = 0;
+static volatile int g_last_fetch_failed = 0;
 static int g_dirty = 0;
 static int g_tab = 0; /* 0 实时 1 逐时 2 详情 */
 static uint64_t g_last_fetch_ms = 0;
@@ -198,18 +199,22 @@ static void weather_load_auto_cache(void) {
     char c[48] = "";
     double la = 0.0, lo = 0.0;
     if (fscanf(f, "%47s %lf %lf", c, &la, &lo) == 3 && c[0] && (la != 0.0 || lo != 0.0)) {
+        pthread_mutex_lock(&g_wlock);
         snprintf(g_auto_city, sizeof(g_auto_city), "%s", c);
         g_auto_lat = la;
         g_auto_lon = lo;
+        pthread_mutex_unlock(&g_wlock);
     }
     fclose(f);
 }
 
 static void weather_save_auto_cache(const char *c, double la, double lo) {
     if (!c || !c[0] || (la == 0.0 && lo == 0.0)) return;
+    pthread_mutex_lock(&g_wlock);
     snprintf(g_auto_city, sizeof(g_auto_city), "%s", c);
     g_auto_lat = la;
     g_auto_lon = lo;
+    pthread_mutex_unlock(&g_wlock);
     FILE *f = fopen(WEATHER_AUTO_CONF, "w");
     if (!f) return;
     fprintf(f, "%s %.4f %.4f\n", c, la, lo);
@@ -270,6 +275,24 @@ static const CityPreset g_cn_geo[] = {
     {"扬州", 32.3942, 119.4129}, {"威海", 37.5131, 122.1204}
 };
 
+typedef struct {
+    const char *prov;
+    const char *cap_city;
+} ProvCapital;
+
+static const ProvCapital g_cn_prov_cap[] = {
+    {"河北", "石家庄"}, {"山西", "太原"}, {"内蒙古", "呼和浩特"},
+    {"辽宁", "沈阳"}, {"吉林", "长春"}, {"黑龙江", "哈尔滨"},
+    {"江苏", "南京"}, {"浙江", "杭州"}, {"安徽", "合肥"},
+    {"福建", "福州"}, {"江西", "南昌"}, {"山东", "济南"},
+    {"河南", "郑州"}, {"湖北", "武汉"}, {"湖南", "长沙"},
+    {"广东", "广州"}, {"广西", "南宁"}, {"海南", "海口"},
+    {"四川", "成都"}, {"贵州", "贵阳"}, {"云南", "昆明"},
+    {"西藏", "拉萨"}, {"陕西", "西安"}, {"甘肃", "兰州"},
+    {"青海", "西宁"}, {"宁夏", "银川"}, {"新疆", "乌鲁木齐"},
+    {"台湾", "台北"}
+};
+
 static int lookup_cn_city(const char *raw, char *name_out, size_t ncap,
                           double *lat_out, double *lon_out) {
     if (!raw || !raw[0]) return 0;
@@ -297,6 +320,20 @@ static int lookup_cn_city(const char *raw, char *name_out, size_t ncap,
             return 1;
         }
     }
+    /* 省份/自治区回退至省会坐标，避免小地级市定位失败 */
+    int pn = (int)(sizeof(g_cn_prov_cap) / sizeof(g_cn_prov_cap[0]));
+    for (int i = 0; i < pn; i++) {
+        if (strstr(s, g_cn_prov_cap[i].prov) != NULL) {
+            for (int j = 0; j < n; j++) {
+                if (strcmp(g_cn_prov_cap[i].cap_city, g_cn_geo[j].name) == 0) {
+                    if (name_out) snprintf(name_out, ncap, "%s", g_cn_geo[j].name);
+                    *lat_out = g_cn_geo[j].lat;
+                    *lon_out = g_cn_geo[j].lon;
+                    return 1;
+                }
+            }
+        }
+    }
     return 0;
 }
 
@@ -312,7 +349,7 @@ static void *weather_fetch_thread(void *arg) {
     snprintf(city, sizeof(city), "%s", g_cities[cidx].name);
 
     if (cidx == 0) {
-        /* 优先使用国内秒回纯 HTTP 接口 myip.ipip.net/json */
+        /* 优先使用国内秒回纯 UTF-8 HTTP 接口 myip.ipip.net/json */
         int st_cn = http_get("http://myip.ipip.net/json", buf, 24576);
         if (st_cn == 200) {
             const char *loc_key = strstr(buf, "\"location\"");
@@ -328,46 +365,73 @@ static void *weather_fetch_thread(void *arg) {
                 }
             }
         }
-        /* 第二国内源：whois.pconline.com.cn */
-        if (lat == 0.0 && lon == 0.0) {
-            int st_pc = http_get("http://whois.pconline.com.cn/ipJson.jsp?json=true", buf, 24576);
-            if (st_pc == 200) {
-                char ctmp[48] = "";
-                if (json_find_str(buf, "city", ctmp, sizeof(ctmp)) == 0 && ctmp[0]) {
-                    lookup_cn_city(ctmp, city, sizeof(city), &lat, &lon);
-                }
-                if (lat == 0.0 && lon == 0.0 && json_find_str(buf, "pro", ctmp, sizeof(ctmp)) == 0 && ctmp[0]) {
-                    lookup_cn_city(ctmp, city, sizeof(city), &lat, &lon);
-                }
-            }
-        }
-        /* 第三源：ip-api.com */
+        /* 第二源：UTF-8 ip-api.com（含精确 lat/lon 与中文城市/省份名） */
         if (lat == 0.0 && lon == 0.0) {
             int st0 = http_get("http://ip-api.com/json/?lang=zh-CN", buf, 24576);
             if (st0 == 200) {
                 char ctmp[48] = "";
-                if (json_find_str(buf, "city", ctmp, sizeof(ctmp)) == 0 && ctmp[0]) {
-                    snprintf(city, sizeof(city), "%s", ctmp);
-                } else {
-                    snprintf(city, sizeof(city), "本地");
+                double la = 0.0, lo = 0.0;
+                json_find_num(buf, "lat", &la);
+                json_find_num(buf, "lon", &lo);
+                if (la != 0.0 || lo != 0.0) {
+                    lat = la;
+                    lon = lo;
+                    if (json_find_str(buf, "city", ctmp, sizeof(ctmp)) == 0 && ctmp[0]) {
+                        snprintf(city, sizeof(city), "%s", ctmp);
+                    } else if (json_find_str(buf, "regionName", ctmp, sizeof(ctmp)) == 0 && ctmp[0]) {
+                        snprintf(city, sizeof(city), "%s", ctmp);
+                    } else {
+                        snprintf(city, sizeof(city), "本地");
+                    }
                 }
-                json_find_num(buf, "lat", &lat);
-                json_find_num(buf, "lon", &lon);
+            }
+        }
+        /* 第三源：UTF-8 api.ip.sb/geoip */
+        if (lat == 0.0 && lon == 0.0) {
+            int st_sb = http_get("http://api.ip.sb/geoip", buf, 24576);
+            if (st_sb == 200) {
+                double la = 0.0, lo = 0.0;
+                json_find_num(buf, "latitude", &la);
+                json_find_num(buf, "longitude", &lo);
+                if (la != 0.0 || lo != 0.0) {
+                    lat = la;
+                    lon = lo;
+                    char ctmp[48] = "";
+                    if (json_find_str(buf, "city", ctmp, sizeof(ctmp)) == 0 && ctmp[0]) {
+                        snprintf(city, sizeof(city), "%s", ctmp);
+                    } else {
+                        snprintf(city, sizeof(city), "本地");
+                    }
+                }
             }
         }
         if (lat != 0.0 || lon != 0.0) {
             weather_save_auto_cache(city, lat, lon);
-        } else if (g_auto_lat != 0.0 || g_auto_lon != 0.0) {
-            /* 网络波动时复用上次成功定位的真实城市，绝不乱跳到西安 */
-            lat = g_auto_lat;
-            lon = g_auto_lon;
-            snprintf(city, sizeof(city), "%s", g_auto_city);
         } else {
-            /* 首次开机尚未联网，不硬编码假城市，等待下次自动重试 */
-            free(buf);
-            free(aqi_buf);
-            g_fetching = 0;
-            return NULL;
+            double c_lat = 0.0, c_lon = 0.0;
+            char c_city[48] = "";
+            pthread_mutex_lock(&g_wlock);
+            c_lat = g_auto_lat;
+            c_lon = g_auto_lon;
+            snprintf(c_city, sizeof(c_city), "%s", g_auto_city);
+            pthread_mutex_unlock(&g_wlock);
+            if (c_lat != 0.0 || c_lon != 0.0) {
+                /* 网络波动时复用上次成功定位的真实城市，绝不乱跳到西安 */
+                lat = c_lat;
+                lon = c_lon;
+                snprintf(city, sizeof(city), "%s", c_city);
+            } else {
+                /* 首次开机尚未联网，记录失败状态以便 30s 后自动重试 */
+                pthread_mutex_lock(&g_wlock);
+                snprintf(g_err_msg, sizeof(g_err_msg), "自动定位失败，30秒后重试");
+                g_last_fetch_failed = 1;
+                g_dirty = 1;
+                pthread_mutex_unlock(&g_wlock);
+                free(buf);
+                free(aqi_buf);
+                g_fetching = 0;
+                return NULL;
+            }
         }
     }
 
@@ -506,12 +570,14 @@ static void *weather_fetch_thread(void *arg) {
             g_hour_cnt++;
         }
         g_has_data = 1;
+        g_last_fetch_failed = 0;
         g_err_msg[0] = '\0';
         g_dirty = 1;
         pthread_mutex_unlock(&g_wlock);
     } else {
         pthread_mutex_lock(&g_wlock);
         snprintf(g_err_msg, sizeof(g_err_msg), "网络请求失败 (code=%d)", st);
+        g_last_fetch_failed = 1;
         g_dirty = 1;
         pthread_mutex_unlock(&g_wlock);
     }
@@ -538,6 +604,8 @@ static void start_fetch(void) {
 static void weather_cycle_city(int delta) {
     g_city_idx = (g_city_idx + delta + CITY_COUNT) % CITY_COUNT;
     weather_save_city();
+    g_last_fetch_ms = 0;
+    g_last_fetch_failed = 0;
     start_fetch();
 }
 
@@ -559,7 +627,7 @@ void weather_get_brief(char *out, size_t len) {
 }
 
 void weather_refresh_if_needed(void) {
-    if (!g_has_data && !g_fetching) {
+    if ((!g_has_data || g_last_fetch_failed) && !g_fetching) {
         start_fetch();
     }
 }
@@ -600,6 +668,7 @@ void weather_handle_event(AppState *st, const TouchEvent *ev) {
         weather_cycle_city(1);
         st->need_redraw = 1;
     } else if (rect_contains(rf, ev->x, ev->y)) {
+        g_last_fetch_ms = 0;
         start_fetch();
         st->need_redraw = 1;
     } else {
@@ -621,11 +690,11 @@ void weather_tick(AppState *st) {
     if (st && !g_fetching) {
         if (g_last_fetch_ms == 0) {
             g_last_fetch_ms = st->now_ms;
-        } else if (!g_has_data && st->now_ms - g_last_fetch_ms >= 30000ULL) {
-            /* 尚未拉到天气（例如开机时 Wi-Fi 还未连上），每 30s 自动重试 */
+        } else if ((!g_has_data || g_last_fetch_failed) && st->now_ms - g_last_fetch_ms >= 30000ULL) {
+            /* 尚未拉到天气或切换/刷新失败，每 30s 自动重试，绝不死等 30 分钟 */
             g_last_fetch_ms = st->now_ms;
             start_fetch();
-        } else if (g_has_data && st->now_ms - g_last_fetch_ms >= 1800000ULL) {
+        } else if (g_has_data && !g_last_fetch_failed && st->now_ms - g_last_fetch_ms >= 1800000ULL) {
             /* 已有数据，每 30 分钟后台静默刷新一次 */
             g_last_fetch_ms = st->now_ms;
             start_fetch();
@@ -697,10 +766,18 @@ static void render_tab_current(AppState *st, int y, int w, int h) {
 
     gfx_draw_text(26 + 108, y + 2, city, 17, UI->muted);
     gfx_draw_text_bold(26 + 108, y + 22, temp, 62, UI->ink);
-    gfx_draw_text(26 + 290, y + 30, wmo_desc(code), 24, UI->ink);
-    gfx_draw_text(26 + 290, y + 68,
-                  err[0] ? err : (has ? wmo_tip(code, (float)atof(temp), (float)atof(dprob[0])) : "正在获取天气数据"),
-                  15, err[0] ? UI->danger : UI->muted);
+    int temp_w = gfx_measure_text(temp, 62);
+    int desc_x = 26 + 108 + temp_w + 22;
+    if (desc_x < 26 + 290) desc_x = 26 + 290;
+    int desc_w = w - 26 - desc_x;
+    if (desc_w > 40) {
+        gfx_set_clip(desc_x, y + 22, desc_w, 86);
+        gfx_draw_text(desc_x, y + 30, wmo_desc(code), 24, UI->ink);
+        gfx_draw_text(desc_x, y + 68,
+                      err[0] ? err : (has ? wmo_tip(code, (float)atof(temp), (float)atof(dprob[0])) : "正在获取天气数据"),
+                      15, err[0] ? UI->danger : UI->muted);
+        gfx_reset_clip();
+    }
 
     int my = y + 122;
     ui_hairline(26, my, w - 52);
@@ -827,14 +904,26 @@ static void render_tab_hourly(AppState *st, int y, int w, int h) {
 static void draw_detail_cell(Rect r, const char *label, const char *value, const char *sub, uint16_t vcol) {
     gfx_draw_text(r.x, r.y + 6, label, UI_T_LABEL, UI->muted);
     gfx_draw_text(r.x, r.y + 26, value, 24, vcol);
-    if (sub && sub[0]) gfx_draw_text(r.x + r.w - 96, r.y + 32, sub, 13, UI->muted);
+    if (sub && sub[0]) {
+        int vw = gfx_measure_text(value, 24);
+        int sw = gfx_measure_text(sub, 13);
+        int sx = r.x + r.w - sw;
+        int min_x = r.x + vw + 10;
+        if (sx < min_x) sx = min_x;
+        int clip_w = r.x + r.w - sx;
+        if (clip_w > 12) {
+            gfx_set_clip(sx, r.y + 24, clip_w, 34);
+            gfx_draw_text(sx, r.y + 32, sub, 13, UI->muted);
+            gfx_reset_clip();
+        }
+    }
 }
 
 static void render_tab_detail(AppState *st, int y, int w, int h) {
     char feels[16], hum[16], wind[16], winddir[16], pres[16], vis[16];
     char uvi[16], sunrise[8], sunset[8], aqi[16], pm25[16], pm10[16];
     char city[48], temp[16];
-    int aqi_v = -1;
+    int aqi_v = -1, wcode = 0;
 
     pthread_mutex_lock(&g_wlock);
     snprintf(feels, sizeof(feels), "%s", g_feels_temp);
@@ -852,6 +941,7 @@ static void render_tab_detail(AppState *st, int y, int w, int h) {
     snprintf(city, sizeof(city), "%s", g_city_name);
     snprintf(temp, sizeof(temp), "%s", g_cur_temp);
     aqi_v = g_aqi_val;
+    wcode = g_wcode;
     pthread_mutex_unlock(&g_wlock);
 
     int gap = 24;
@@ -882,7 +972,7 @@ static void render_tab_detail(AppState *st, int y, int w, int h) {
     gfx_draw_text(26, r3 + 6, info, 15, UI->ink_soft);
 
     char tip[160];
-    snprintf(tip, sizeof(tip), "%s", wmo_tip(g_wcode, (float)atof(temp), 0));
+    snprintf(tip, sizeof(tip), "%s", wmo_tip(wcode, (float)atof(temp), 0));
     gfx_draw_text(26, r3 + 30, tip, 14, UI->muted);
 }
 

@@ -123,10 +123,13 @@ void screensaver_exit(AppState *st) {
     g_active = 0;
     g_last_activity_ms = st->now_ms;
     if (!st->is_sleeping) {
+        int restore_bl = st->brightness;
+        if (restore_bl < 50) restore_bl = 50;
+        if (restore_bl > 900) restore_bl = 900;
         write_bl(BL_POWER_PATH, 0);
-        write_bl(BL_BRIGHTNESS_PATH, g_saved_brightness);
+        write_bl(BL_BRIGHTNESS_PATH, restore_bl);
+        fprintf(stderr, "Screensaver: exited (restored_bl=%d)\n", restore_bl);
     }
-    fprintf(stderr, "Screensaver: exited (restored_bl=%d)\n", g_saved_brightness);
     st->need_redraw = 1;
 }
 
@@ -184,7 +187,6 @@ int screensaver_tick(AppState *st) {
             !st->is_sleeping &&
             !voice_hud_is_session_busy() &&
             !clock_alarm_is_ringing() &&
-            !elder_med_is_ringing() &&
             st->screen != SCREEN_VIDEO &&
             !zen_fullscreen_active()) {
             if (st->now_ms > g_last_activity_ms &&

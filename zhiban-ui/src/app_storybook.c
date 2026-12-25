@@ -15,8 +15,9 @@
 #define SB_CONF_PATH "/mnt/udisk/storybooks.txt"
 #define SB_IMG_DIR   "/mnt/udisk/storybooks/img"
 #define SB_IMG_W     332
-#define SB_IMG_H     246
+#define SB_IMG_H     268
 
+static pthread_mutex_t g_sb_lock = PTHREAD_MUTEX_INITIALIZER;
 static StoryBook g_books[MAX_STORY_BOOKS];
 static int g_book_cnt = 0;
 
@@ -50,6 +51,12 @@ static volatile int g_play_part = 0;  /* 0=英文 1=中文 */
 static volatile int g_single_check = 0;
 static char g_play_msg[64] = "";
 static char g_sb_studio[160] = "";
+
+static void sb_set_msg(const char *msg) {
+    pthread_mutex_lock(&g_sb_lock);
+    snprintf(g_play_msg, sizeof(g_play_msg), "%s", msg ? msg : "");
+    pthread_mutex_unlock(&g_sb_lock);
+}
 
 static unsigned int sb_hash(const char *s) {
     unsigned int h = 2166136261u;
@@ -90,6 +97,7 @@ static int sb_split(char *line, char *f[], int maxf) {
 }
 
 static void sb_load_books(void) {
+    pthread_mutex_lock(&g_sb_lock);
     g_book_cnt = 0;
     FILE *fp = fopen(SB_CONF_PATH, "r");
     if (fp) {
@@ -135,9 +143,11 @@ static void sb_load_books(void) {
         int def_n = (int)(sizeof(g_default_storybooks) / sizeof(g_default_storybooks[0]));
         for (int i = 0; i < def_n && i < MAX_STORY_BOOKS; i++) g_books[g_book_cnt++] = g_default_storybooks[i];
     }
+    pthread_mutex_unlock(&g_sb_lock);
 }
 
 static void sb_rebuild_view(void) {
+    pthread_mutex_lock(&g_sb_lock);
     g_view_cnt = 0;
     for (int i = 0; i < g_book_cnt; i++) {
         if (g_books[i].kind != g_tab) continue;
@@ -151,39 +161,69 @@ static void sb_rebuild_view(void) {
     }
     if (g_book_pos >= g_view_cnt) g_book_pos = 0;
     g_page_idx = 0;
+    pthread_mutex_unlock(&g_sb_lock);
 }
 
 static void sb_urlenc(const char *src, char *dst, size_t cap) {
     static const char hex[] = "0123456789ABCDEF";
+    if (!cap) return;
     size_t j = 0;
-    for (size_t i = 0; src && src[i] && j + 4 < cap; i++) {
-        unsigned char c = (unsigned char)src[i];
-        if (isalnum(c) || c == '-' || c == '_' || c == '.') dst[j++] = (char)c;
-        else { dst[j++] = '%'; dst[j++] = hex[(c >> 4) & 0xF]; dst[j++] = hex[c & 0xF]; }
+    const char *p = src ? src : "";
+    const char *end = p + strlen(p);
+    while (p < end) {
+        const char *cur = p;
+        utf8_next(&p, end);
+        size_t clen = (size_t)(p - cur);
+        size_t need = 0;
+        for (size_t k = 0; k < clen; k++) {
+            unsigned char c = (unsigned char)cur[k];
+            need += (isalnum(c) || c == '-' || c == '_' || c == '.') ? 1 : 3;
+        }
+        if (j + need >= cap) break;
+        for (size_t k = 0; k < clen; k++) {
+            unsigned char c = (unsigned char)cur[k];
+            if (isalnum(c) || c == '-' || c == '_' || c == '.') dst[j++] = (char)c;
+            else { dst[j++] = '%'; dst[j++] = hex[(c >> 4) & 0xF]; dst[j++] = hex[c & 0xF]; }
+        }
     }
     dst[j] = '\0';
 }
 
 static void sb_make_tts(const char *text, int is_zh, int slow, int bedtime,
-                        char *url, size_t ucap, char *cache, size_t ccap) {
-    char enc[384], sb_cache[160];
+                        char *url, size_t ucap, char *fb_url, size_t fbcap,
+                        char *cache, size_t ccap) {
+    char enc[384], sb_cache[160], sb_slow_cache[160], yd_url[512];
     sb_urlenc(text, enc, sizeof(enc));
     unsigned int h = sb_hash(text);
     const char *rate = bedtime ? "bedtime" : (slow ? "slow" : "normal");
     snprintf(sb_cache, sizeof(sb_cache), "/mnt/udisk/tts_cache/sb_%c%c_%08x.mp3",
              is_zh ? 'z' : 'e', rate[0], h);
+    snprintf(sb_slow_cache, sizeof(sb_slow_cache), "/mnt/udisk/tts_cache/sb_%cs_%08x.mp3",
+             is_zh ? 'z' : 'e', h);
+    if (is_zh) {
+        snprintf(yd_url, sizeof(yd_url), "http://dict.youdao.com/dictvoice?audio=%s&le=zh", enc);
+    } else {
+        snprintf(yd_url, sizeof(yd_url), "http://dict.youdao.com/dictvoice?audio=%s&type=2", enc);
+    }
+    if (fb_url && fbcap > 0) fb_url[0] = '\0';
+
     if (g_sb_studio[0]) {
         snprintf(url, ucap, "%s/api/tts?text=%s&lang=%s&rate=%s",
                  g_sb_studio, enc, is_zh ? "zh" : "en", rate);
+        if (fb_url && fbcap > 0) snprintf(fb_url, fbcap, "%s", yd_url);
         snprintf(cache, ccap, "%s", sb_cache);
     } else if (access(sb_cache, R_OK) == 0) {
         snprintf(url, ucap, "http://127.0.0.1/");
         snprintf(cache, ccap, "%s", sb_cache);
+    } else if (!bedtime && !slow && access(sb_slow_cache, R_OK) == 0) {
+        /* 离线中速模式缺少 sb_en_/sb_zn_ 缓存时，自动回退本地已预置的 sb_es_/sb_zs_ 慢速缓存 */
+        snprintf(url, ucap, "http://127.0.0.1/");
+        snprintf(cache, ccap, "%s", sb_slow_cache);
     } else if (is_zh) {
-        snprintf(url, ucap, "http://dict.youdao.com/dictvoice?audio=%s&le=zh", enc);
+        snprintf(url, ucap, "%s", yd_url);
         snprintf(cache, ccap, "/mnt/udisk/tts_cache/sby_z_%08x.mp3", h);
     } else {
-        snprintf(url, ucap, "http://dict.youdao.com/dictvoice?audio=%s&type=2", enc);
+        snprintf(url, ucap, "%s", yd_url);
         snprintf(cache, ccap, "/mnt/udisk/tts_cache/sby_e_%08x.mp3", h);
     }
 }
@@ -192,8 +232,8 @@ static void sb_make_tts(const char *text, int is_zh, int slow, int bedtime,
 static int sb_play_one(int gen, const char *text, int is_zh, int slow, int bedtime,
                        const char *next_url, const char *next_cache) {
     if (!text || !text[0]) return 1;
-    char url[512], cache[160];
-    sb_make_tts(text, is_zh, slow, bedtime, url, sizeof(url), cache, sizeof(cache));
+    char url[512], fb_url[512], cache[160];
+    sb_make_tts(text, is_zh, slow, bedtime, url, sizeof(url), fb_url, sizeof(fb_url), cache, sizeof(cache));
     for (int i = 0; i < 30; i++) {
         if (g_play_gen != gen || voice_hud_is_session_busy()) return 0;
         if (g_play_state == 2) return 2;
@@ -202,15 +242,18 @@ static int sb_play_one(int gen, const char *text, int is_zh, int slow, int bedti
     }
     if (g_play_gen != gen || voice_hud_is_session_busy()) return 0;
     if (g_play_state == 2) return 2;
-    sound_fx_play_mp3_url(url, cache);
+    sound_fx_play_mp3_url_fb(url, fb_url[0] ? fb_url : NULL, cache);
     int saw = 0, prefetched = 0;
     for (int i = 0; i < 600; i++) {
         usleep(80000);
         if (g_play_gen != gen || voice_hud_is_session_busy()) return 0;
         if (g_play_state == 2) return 2;
         if (!prefetched && next_url && next_url[0] && sound_fx_is_playing_pcm()) {
-            /* 当前句已全量解码进内存开始播 PCM，此时再预取下一句，避免抢占网络与合成 */
-            sound_fx_fetch_mp3(next_url, next_cache);
+            /* 已有本地缓存或本地回环占位 URL 时跳过预取，避免白占 256KB 峰值内存 */
+            if (strncmp(next_url, "http://127.0.0.1/", 17) != 0 &&
+                (!next_cache || !next_cache[0] || access(next_cache, R_OK) != 0)) {
+                sound_fx_fetch_mp3(next_url, next_cache);
+            }
             prefetched = 1;
         }
         if (sound_fx_is_busy()) saw = 1;
@@ -236,13 +279,43 @@ static void *sb_worker(void *arg) {
 
     while (g_play_gen == gen) {
         if (g_play_state == 2) { usleep(120000); continue; }
-        if (g_play_state != 1 || g_view_cnt <= 0) break;
-        if (bpos < 0 || bpos >= g_view_cnt) break;
-        const StoryBook *bk = &g_books[g_view[bpos]];
-        if (pidx >= bk->page_cnt) {
+        if (g_play_state != 1) break;
+
+        /* 锁内安全拷贝单页及下一页文本到本地缓冲，杜绝切书/重载竞态越界 */
+        char cur_en[200] = "", cur_cn[200] = "", next_en[200] = "";
+        int cur_page_cnt = 0, vcnt = 0, tab = 0, bilingual = 0, slow = 1;
+        int has_next_en = 0, ok = 0;
+
+        pthread_mutex_lock(&g_sb_lock);
+        vcnt = g_view_cnt;
+        tab = g_tab;
+        bilingual = g_bilingual;
+        slow = g_slow_mode;
+        if (vcnt > 0 && bpos >= 0 && bpos < vcnt) {
+            int bi = g_view[bpos];
+            if (bi >= 0 && bi < g_book_cnt) {
+                const StoryBook *bk = &g_books[bi];
+                cur_page_cnt = bk->page_cnt;
+                if (pidx >= 0 && pidx < cur_page_cnt) {
+                    snprintf(cur_en, sizeof(cur_en), "%s", bk->pages[pidx].en_text);
+                    snprintf(cur_cn, sizeof(cur_cn), "%s", bk->pages[pidx].cn_text);
+                    if (pidx + 1 < cur_page_cnt) {
+                        snprintf(next_en, sizeof(next_en), "%s", bk->pages[pidx + 1].en_text);
+                        has_next_en = 1;
+                    }
+                    ok = 1;
+                } else {
+                    ok = 2; /* 超出本册页数 */
+                }
+            }
+        }
+        pthread_mutex_unlock(&g_sb_lock);
+
+        if (ok == 0) break;
+        if (ok == 2) {
             /* 睡前模式自动续播下一篇故事，绘本模式读完本册停止 */
-            if (g_tab == 1 && g_view_cnt > 1) {
-                bpos = (bpos + 1) % g_view_cnt;
+            if (tab == 1 && vcnt > 1) {
+                bpos = (bpos + 1) % vcnt;
                 pidx = 0; part = 0;
                 g_play_book_pos = bpos;
                 g_play_page_idx = pidx;
@@ -254,30 +327,30 @@ static void *sb_worker(void *arg) {
             finished = 1;
             break;
         }
-        const StoryPage *pg = &bk->pages[pidx];
-        if (part == 1 && (!g_bilingual || !pg->cn_text[0])) part = 0;
+
+        if (part == 1 && (!bilingual || !cur_cn[0])) part = 0;
         g_play_book_pos = bpos;
         g_play_page_idx = pidx;
         g_play_part = part;
         g_play_dirty = 1;
 
-        int bed = (g_tab == 1), rc = 0;
-        char pu[512] = "", pc[160] = "";
+        int bed = (tab == 1), rc = 0;
+        char pu[512] = "", pfb[512] = "", pc[160] = "";
         if (part == 0) {
-            if (g_bilingual && pg->cn_text[0])
-                sb_make_tts(pg->cn_text, 1, g_slow_mode, bed, pu, sizeof(pu), pc, sizeof(pc));
-            else if (pidx + 1 < bk->page_cnt)
-                sb_make_tts(bk->pages[pidx + 1].en_text, 0, g_slow_mode, bed, pu, sizeof(pu), pc, sizeof(pc));
-            rc = sb_play_one(gen, pg->en_text, 0, g_slow_mode, bed, pu, pc);
+            if (bilingual && cur_cn[0])
+                sb_make_tts(cur_cn, 1, slow, bed, pu, sizeof(pu), pfb, sizeof(pfb), pc, sizeof(pc));
+            else if (has_next_en)
+                sb_make_tts(next_en, 0, slow, bed, pu, sizeof(pu), pfb, sizeof(pfb), pc, sizeof(pc));
+            rc = sb_play_one(gen, cur_en, 0, slow, bed, pu, pc);
             if (rc == 2) continue;
             if (rc == -1) { failed = 1; break; }
             if (rc != 1) break;
-            if (g_bilingual && pg->cn_text[0]) part = 1;
+            if (bilingual && cur_cn[0]) part = 1;
             else { pidx++; part = 0; }
         } else {
-            if (pidx + 1 < bk->page_cnt)
-                sb_make_tts(bk->pages[pidx + 1].en_text, 0, g_slow_mode, bed, pu, sizeof(pu), pc, sizeof(pc));
-            rc = sb_play_one(gen, pg->cn_text, 1, g_slow_mode, bed, pu, pc);
+            if (has_next_en)
+                sb_make_tts(next_en, 0, slow, bed, pu, sizeof(pu), pfb, sizeof(pfb), pc, sizeof(pc));
+            rc = sb_play_one(gen, cur_cn, 1, slow, bed, pu, pc);
             if (rc == 2) continue;
             if (rc == -1) { failed = 1; break; }
             if (rc != 1) break;
@@ -286,8 +359,8 @@ static void *sb_worker(void *arg) {
     }
     if (g_play_gen == gen) {
         g_play_state = 0;
-        if (failed) snprintf(g_play_msg, sizeof(g_play_msg), "朗读失败:未连Studio或无缓存");
-        else if (finished) snprintf(g_play_msg, sizeof(g_play_msg), g_tab == 1 ? "晚安好梦" : "本册朗读完毕");
+        if (failed) sb_set_msg("朗读失败:未连Studio或无缓存");
+        else if (finished) sb_set_msg(g_tab == 1 ? "晚安好梦" : "本册朗读完毕");
         g_play_dirty = 1;
     }
     return NULL;
@@ -510,12 +583,12 @@ static void get_sb_layout(SbLayout *L) {
 void storybook_stop_audio(void) {
     g_single_check = 0;
     if (g_play_state == 0) {
-        g_play_msg[0] = '\0';
+        sb_set_msg("");
         return;
     }
     g_play_gen++;
     g_play_state = 0;
-    g_play_msg[0] = '\0';
+    sb_set_msg("");
     sound_fx_stop();
     g_play_dirty = 1;
 }
@@ -532,7 +605,7 @@ static void sb_start_play(void) {
     g_play_book_pos = g_book_pos;
     g_play_page_idx = g_page_idx;
     g_play_state = 1;
-    snprintf(g_play_msg, sizeof(g_play_msg), g_tab == 1 ? "柔声伴读中" : "绘本朗读中");
+    sb_set_msg(g_tab == 1 ? "柔声伴读中" : "绘本朗读中");
     g_play_dirty = 1;
     pthread_t th;
     pthread_attr_t attr;
@@ -544,10 +617,15 @@ static void sb_start_play(void) {
 
 static void sb_restore_dim(AppState *st) {
     if (g_night_dim && g_saved_bri > 0) {
-        app_set_brightness(st, g_saved_bri);
+        if (st) app_set_brightness(st, g_saved_bri);
         g_night_dim = 0;
         g_saved_bri = -1;
     }
+}
+
+void storybook_on_leave(AppState *st) {
+    storybook_stop_audio();
+    sb_restore_dim(st);
 }
 
 void storybook_init(void) { sb_load_studio(); sb_load_books(); sb_rebuild_view(); }
@@ -558,9 +636,9 @@ void storybook_tick(AppState *st) {
     if (g_single_check && !sound_fx_is_busy()) {
         g_single_check = 0;
         if (sound_fx_last_failed()) {
-            snprintf(g_play_msg, sizeof(g_play_msg), "朗读失败:未连Studio或无缓存");
+            sb_set_msg("朗读失败:未连Studio或无缓存");
         } else {
-            g_play_msg[0] = '\0';
+            sb_set_msg("");
         }
         st->need_redraw = 1;
     }
@@ -577,7 +655,12 @@ void storybook_tick(AppState *st) {
         if (st->now_ms >= g_timer_end_ms) {
             g_timer_idx = 0; g_timer_end_ms = 0;
             storybook_stop_audio();
-            sb_restore_dim(st);
+            /* 定时息屏前仅恢复 st->brightness，不写 sysfs 避免息屏前亮屏爆闪 */
+            if (g_night_dim && g_saved_bri > 0) {
+                st->brightness = g_saved_bri;
+                g_night_dim = 0;
+                g_saved_bri = -1;
+            }
             app_enter_sleep(st);
         } else if (st->now_ms - last_t >= 5000) {
             last_t = st->now_ms;
@@ -608,9 +691,15 @@ void storybook_handle_event(AppState *st, const TouchEvent *ev) {
     if (ev->type == TOUCH_SWIPE_LEFT) { sb_turn_page(1); st->need_redraw = 1; return; }
     if (ev->type == TOUCH_SWIPE_RIGHT) { sb_turn_page(-1); st->need_redraw = 1; return; }
     if (ev->type != TOUCH_TAP) return;
+    int prev_bri = st->brightness;
     if (app_handle_topbar_tap(st, ev->x, ev->y, 1)) {
-        storybook_stop_audio();
-        sb_restore_dim(st);
+        if (st->screen != SCREEN_STORYBOOK) {
+            storybook_on_leave(st);
+        } else if (g_night_dim && st->brightness != prev_bri) {
+            /* 点顶栏太阳手动调亮度时取消柔光标志，避免离页误还原回旧亮度 */
+            g_night_dim = 0;
+            g_saved_bri = -1;
+        }
         return;
     }
 
@@ -647,11 +736,11 @@ void storybook_handle_event(AppState *st, const TouchEvent *ev) {
             sb_load_studio();
             const StoryBook *bk = &g_books[g_view[g_book_pos]];
             int pidx = (g_page_idx < bk->page_cnt) ? g_page_idx : 0;
-            char u[512], c[160];
-            sb_make_tts(bk->pages[pidx].en_text, 0, 1, 0, u, sizeof(u), c, sizeof(c));
-            sound_fx_play_mp3_url(u, c);
+            char u[512], fbu[512], c[160];
+            sb_make_tts(bk->pages[pidx].en_text, 0, 1, 0, u, sizeof(u), fbu, sizeof(fbu), c, sizeof(c));
+            sound_fx_play_mp3_url_fb(u, fbu[0] ? fbu : NULL, c);
             g_single_check = 1;
-            snprintf(g_play_msg, sizeof(g_play_msg), "单页慢读中");
+            sb_set_msg("单页慢读中");
         } else if (g_tab == 1) {
             if (!g_night_dim) { g_saved_bri = st->brightness; app_set_brightness(st, 120); g_night_dim = 1; }
             else { sb_restore_dim(st); }
@@ -668,8 +757,8 @@ void storybook_handle_event(AppState *st, const TouchEvent *ev) {
 
     if (rect_contains(L.bot[0], ev->x, ev->y)) { sb_turn_page(-1); }
     else if (rect_contains(L.bot[1], ev->x, ev->y) || rect_contains(L.pic_box, ev->x, ev->y)) {
-        if (g_play_state == 1) { g_play_state = 2; sound_fx_stop(); snprintf(g_play_msg, sizeof(g_play_msg), "已暂停"); }
-        else if (g_play_state == 2) { g_play_state = 1; snprintf(g_play_msg, sizeof(g_play_msg), "继续朗读"); }
+        if (g_play_state == 1) { g_play_state = 2; sound_fx_stop(); sb_set_msg("已暂停"); }
+        else if (g_play_state == 2) { g_play_state = 1; sb_set_msg("继续朗读"); }
         else { sb_start_play(); }
     } else if (rect_contains(L.bot[2], ev->x, ev->y)) { g_slow_mode = !g_slow_mode; }
     else if (rect_contains(L.bot[3], ev->x, ev->y)) { g_bilingual = !g_bilingual; }
@@ -754,8 +843,17 @@ void storybook_render(AppState *st) {
         uint16_t c_sub   = bed ? rgb565(184, 198, 228) : UI->ink_soft;
         uint16_t c_muted = bed ? rgb565(146, 166, 204) : UI->muted;
 
-        gfx_draw_text_bold(L.txt_box.x, L.txt_box.y + 2, bk->title, 17, c_title);
-        if (bk->cn_title[0]) gfx_draw_text(L.txt_box.x, L.txt_box.y + 28, bk->cn_title, 12, c_muted);
+        /* 长英文书名自适应降字号 + 裁剪保护，防止超出 txt_box.w */
+        int t_px = 17;
+        if (gfx_measure_text(bk->title, t_px) > L.txt_box.w) t_px = 14;
+        if (gfx_measure_text(bk->title, t_px) > L.txt_box.w) t_px = 12;
+        gfx_set_clip(L.txt_box.x, L.txt_box.y, L.txt_box.w, 28);
+        gfx_draw_text_bold(L.txt_box.x, L.txt_box.y + 2, bk->title, t_px, c_title);
+        if (bk->cn_title[0]) {
+            gfx_set_clip(L.txt_box.x, L.txt_box.y + 26, L.txt_box.w, 24);
+            gfx_draw_text(L.txt_box.x, L.txt_box.y + 28, bk->cn_title, 12, c_muted);
+        }
+        gfx_reset_clip();
 
         Rect enb = {L.txt_box.x, L.txt_box.y + 54, L.txt_box.w, g_bilingual ? 104 : 162};
         gfx_draw_text_page(enb, pg->en_text, (int)strlen(pg->en_text), 0, 17, 6, c_main);
@@ -765,21 +863,28 @@ void storybook_render(AppState *st) {
             gfx_draw_text_page(cnb, pg->cn_text, (int)strlen(pg->cn_text), 0, 13, 4, c_sub);
         }
 
+        char msg_copy[64];
+        pthread_mutex_lock(&g_sb_lock);
+        snprintf(msg_copy, sizeof(msg_copy), "%s", g_play_msg);
+        pthread_mutex_unlock(&g_sb_lock);
+
         char foot[128];
         uint16_t c_foot = c_title;
         if (g_play_state == 1) {
-            snprintf(foot, sizeof(foot), "● %s (%s)", g_play_msg, g_play_part ? "中文伴读" : "英文朗读");
+            snprintf(foot, sizeof(foot), "[朗读] %s (%s)", msg_copy, g_play_part ? "中文伴读" : "英文朗读");
         } else if (g_play_state == 2) {
-            snprintf(foot, sizeof(foot), "❚❚ %s (%s)", g_play_msg[0] ? g_play_msg : "已暂停", g_play_part ? "中文伴读" : "英文朗读");
-        } else if (g_play_msg[0]) {
-            snprintf(foot, sizeof(foot), "%s", g_play_msg);
-            if (strncmp(g_play_msg, "朗读失败", 12) == 0) c_foot = rgb565(228, 86, 72);
+            snprintf(foot, sizeof(foot), "[暂停] %s (%s)", msg_copy[0] ? msg_copy : "已暂停", g_play_part ? "中文伴读" : "英文朗读");
+        } else if (msg_copy[0]) {
+            snprintf(foot, sizeof(foot), "%s", msg_copy);
+            if (strncmp(msg_copy, "朗读失败", 12) == 0) c_foot = rgb565(228, 86, 72);
         } else if (pg->vocab[0]) {
             snprintf(foot, sizeof(foot), "词卡: %s", pg->vocab);
         } else {
             snprintf(foot, sizeof(foot), "点画面或「朗读」开始伴读");
         }
+        gfx_set_clip(L.txt_box.x, L.txt_box.y + L.txt_box.h - 26, L.txt_box.w, 26);
         gfx_draw_text(L.txt_box.x, L.txt_box.y + L.txt_box.h - 24, foot, 12, c_foot);
+        gfx_reset_clip();
     }
 
     ui_btn(L.bot[0], "上一页", UI_BTN_GHOST, 0, 14);

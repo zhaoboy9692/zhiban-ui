@@ -2,6 +2,7 @@
 #include "voice_hud.h"
 
 #include <stdio.h>
+#include <string.h>
 
 static int g_role_idx = 0;
 
@@ -61,8 +62,13 @@ void aihub_render(AppState *st) {
         if (i == g_role_idx) gfx_stroke_round_rect(c.x, c.y, c.w, c.h, UI_R_CARD, 2, UI->accent);
         gfx_fill_round_rect(c.x + 22, c.y + 26, 4, c.h - 52, 2, g_role_cols[i]);
         gfx_draw_text_bold(c.x + 38, c.y + 26, g_role_names[i], 22, UI->ink);
-        gfx_draw_text(c.x + 38, c.y + 62, g_role_tips[i], 14, UI->muted);
+        Rect tip_r = {c.x + 38, c.y + 60, c.w - 52, c.h - 104};
+        gfx_set_clip(tip_r.x, tip_r.y, tip_r.w, tip_r.h);
+        gfx_draw_text_page(tip_r, g_role_tips[i], (int)strlen(g_role_tips[i]), 0, 14, 3, UI->muted);
+        gfx_reset_clip();
         gfx_draw_text(c.x + 38, c.y + c.h - 40, "点击唤醒小智", 14, g_role_cols[i]);
     }
-    gfx_draw_text(22, h - 30, "提示：如需实时查词/发音不唤醒小智，请使用桌面第2页的「双语翻译」", 17, COL_MUTED);
+    gfx_set_clip(20, h - 34, w - 40, 28);
+    gfx_draw_text(22, h - 30, "提示：如需查词或口语发音，可在「宝宝工具」中打开「双语翻译」", 15, COL_MUTED);
+    gfx_reset_clip();
 }

@@ -844,8 +844,44 @@ static const GlyphEntry *get_glyph(uint32_t cp, int px_size) {
 
     float scale = stbtt_ScaleForPixelHeight(&g_ttf, (float)px_size);
     int gid = stbtt_FindGlyphIndex(&g_ttf, (int)cp);
-    if (gid == 0 && cp > 127) {
-        gid = stbtt_FindGlyphIndex(&g_ttf, '?');
+    if (gid == 0) {
+        if (cp == 0x2039) gid = stbtt_FindGlyphIndex(&g_ttf, '<');
+        else if (cp == 0x203A) gid = stbtt_FindGlyphIndex(&g_ttf, '>');
+        else if (cp == 0x25BE || cp == 0x25BC) gid = stbtt_FindGlyphIndex(&g_ttf, 'v');
+        else if (cp == 0x00B7) {
+            gid = stbtt_FindGlyphIndex(&g_ttf, 0x30FB);
+            if (gid == 0) {
+                /* GB2312 字库缺失中点时自绘居中圆点，避免显示 ? */
+                int ascent = 0, descent = 0, line_gap = 0;
+                stbtt_GetFontVMetrics(&g_ttf, &ascent, &descent, &line_gap);
+                int d = px_size / 5;
+                if (d < 3) d = 3;
+                if (d > 8) d = 8;
+                uint8_t *dot = (uint8_t *)malloc((size_t)d * (size_t)d);
+                if (dot) {
+                    memset(dot, 255, (size_t)d * (size_t)d);
+                    if (d >= 4) {
+                        dot[0] = 96;
+                        dot[d - 1] = 96;
+                        dot[(d - 1) * d] = 96;
+                        dot[d * d - 1] = 96;
+                    }
+                    e->cp = cp;
+                    e->px_size = px_size;
+                    e->w = d;
+                    e->h = d;
+                    e->xoff = px_size / 6;
+                    e->yoff = -(int)roundf((float)ascent * scale) + (px_size - d) / 2;
+                    e->advance = d + (px_size / 3);
+                    e->bitmap = dot;
+                    e->stamp = ++g_cache_clock;
+                    return e;
+                }
+            }
+        }
+        if (gid == 0 && cp > 127) {
+            gid = stbtt_FindGlyphIndex(&g_ttf, '?');
+        }
     }
 
     int adv = 0, lsb = 0;
@@ -933,6 +969,10 @@ static int fbx_scale_px(int px) {
     if (px <= 26) return px * 6 / 5;    /* 22→26 24→28 26→31 */
     if (px <= 30) return px * 11 / 10;  /* 30→33 */
     return px;
+}
+
+int gfx_scale_font_px(int px) {
+    return fbx_scale_px(px);
 }
 
 int gfx_measure_text(const char *utf8, int px_size) {

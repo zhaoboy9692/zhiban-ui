@@ -72,8 +72,9 @@ def require_adb():
     if adb_bin:
         return adb_bin
     log("\n[×] 未检测到可用的 ADB 工具！")
-    log("解决办法（二选一）：")
-    log("  1. 下载 Android platform-tools 解压，把里面的 adb 文件放进本刷机包的 platform-tools 文件夹")
+    log("提示：本刷机包已内置 Windows + macOS 全套 platform-tools，正常情况下会自动识别。")
+    log("若 platform-tools 目录内文件缺失或被杀毒软件误删，请按以下任一方式恢复：")
+    log("  1. 重新解压刷机包，或下载 Android platform-tools 放入本刷机包的 platform-tools 文件夹")
     log("     Windows 下载: https://dl.google.com/android/repository/platform-tools-latest-windows.zip")
     log("     macOS   下载: https://dl.google.com/android/repository/platform-tools-latest-darwin.zip")
     log("  2. 或将 adb 安装到系统环境变量 PATH（macOS 可执行: brew install android-platform-tools）")
@@ -279,28 +280,72 @@ WATCHDOG_GUARD_SH = r"""#!/bin/sh
 # app_info 结构体大小 0x188 (392B)，name 在 +4，soft_watchdog_forbid 在 +0x78 (120)
 # 注意：BusyBox strings -o 输出的是八进制偏移，必须用 $((0$oct)) 转换为十进制
 SHM=/dev/shm/app_running_list
+PIDFILE=/tmp/watchdog_guard.pid
 
-disable_wd() {
-    target="$1"
-    [ -f "$SHM" ] || return 0
+guard_scan() {
     strings -o "$SHM" 2>/dev/null | while read -r oct name; do
-        [ "$name" = "$target" ] || continue
+        case "$name" in
+            sair|smart_player|launcher) ;;
+            *) continue ;;
+        esac
+        case "$oct" in
+            ''|*[!0-7]*) continue ;;
+        esac
         name_off=$((0$oct))
         [ "$name_off" -ge 4 ] || continue
         entry_off=$((name_off - 4))
         [ $((entry_off % 392)) -eq 0 ] || continue
         forbid_off=$((entry_off + 120))
-        printf '\001' | dd of="$SHM" bs=1 seek="$forbid_off" count=1 conv=notrunc 2>/dev/null
+        cur=$(dd if="$SHM" bs=1 skip="$forbid_off" count=1 2>/dev/null | hexdump -v -e '1/1 "%u"' 2>/dev/null | tr -d ' \t\r\n')
+        if [ "$cur" != "1" ]; then
+            printf '\001' | dd of="$SHM" bs=1 seek="$forbid_off" count=1 conv=notrunc 2>/dev/null
+            echo 1
+        fi
     done
 }
 
+guard_once() {
+    [ -f "$SHM" ] || return 1
+    changed=$(guard_scan)
+    [ -n "$changed" ] && return 0
+    return 1
+}
+
+if [ "$1" = "--once" ]; then
+    guard_once
+    exit 0
+fi
+
+if [ -f "$PIDFILE" ]; then
+    oldpid=$(cat "$PIDFILE" 2>/dev/null | tr -d ' \t\r\n')
+    case "$oldpid" in
+        ''|*[!0-9]*) ;;
+        *)
+            if [ "$oldpid" != "$$" ] && kill -0 "$oldpid" 2>/dev/null; then
+                exit 0
+            fi
+            ;;
+    esac
+fi
+echo $$ > "$PIDFILE"
+trap 'rm -f "$PIDFILE"' EXIT INT TERM
+
+stable=0
 while :; do
     if [ -f "$SHM" ]; then
-        disable_wd sair
-        disable_wd smart_player
-        disable_wd launcher
+        if guard_once; then
+            stable=0
+        else
+            stable=$((stable + 1))
+        fi
+    else
+        stable=0
     fi
-    sleep 3
+    if [ "$stable" -ge 3 ]; then
+        sleep 15
+    else
+        sleep 3
+    fi
 done
 """
 
@@ -333,6 +378,10 @@ CONF=/var/upgrade/prewifi.conf
 . "$CONF"
 [ -n "$PREWIFI_SSID" ] || exit 0
 
+esc_wpa() {
+    printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'
+}
+
 w=0
 while [ $w -lt 30 ]; do
     [ -S /var/run/wpa_supplicant/wlan0 ] && break
@@ -350,28 +399,32 @@ while [ $i -lt 12 ]; do
     i=$((i + 1))
 done
 
-nid=$(wpa_cli -i wlan0 add_network 2>/dev/null | tail -n 1)
-if [ -n "$nid" ]; then
-    wpa_cli -i wlan0 set_network "$nid" ssid "\"$PREWIFI_SSID\"" >/dev/null 2>&1
-    if [ -n "$PREWIFI_PSK" ]; then
-        wpa_cli -i wlan0 set_network "$nid" psk "\"$PREWIFI_PSK\"" >/dev/null 2>&1
-    else
-        wpa_cli -i wlan0 set_network "$nid" key_mgmt NONE >/dev/null 2>&1
+nid=$(wpa_cli -i wlan0 add_network 2>/dev/null | tail -n 1 | tr -d '\r\n ')
+case "$nid" in
+    ''|*[!0-9]*) exit 1 ;;
+esac
+
+ssid_esc=$(esc_wpa "$PREWIFI_SSID")
+wpa_cli -i wlan0 set_network "$nid" ssid "\"$ssid_esc\"" >/dev/null 2>&1
+if [ -n "$PREWIFI_PSK" ]; then
+    psk_esc=$(esc_wpa "$PREWIFI_PSK")
+    wpa_cli -i wlan0 set_network "$nid" psk "\"$psk_esc\"" >/dev/null 2>&1
+else
+    wpa_cli -i wlan0 set_network "$nid" key_mgmt NONE >/dev/null 2>&1
+fi
+wpa_cli -i wlan0 set_network "$nid" scan_ssid 1 >/dev/null 2>&1
+wpa_cli -i wlan0 enable_network "$nid" >/dev/null 2>&1
+wpa_cli -i wlan0 select_network "$nid" >/dev/null 2>&1
+j=0
+while [ $j -lt 10 ]; do
+    if wpa_cli -i wlan0 status 2>/dev/null | grep -q 'wpa_state=COMPLETED'; then
+        break
     fi
-    wpa_cli -i wlan0 set_network "$nid" scan_ssid 1 >/dev/null 2>&1
-    wpa_cli -i wlan0 enable_network "$nid" >/dev/null 2>&1
-    wpa_cli -i wlan0 select_network "$nid" >/dev/null 2>&1
-    j=0
-    while [ $j -lt 10 ]; do
-        if wpa_cli -i wlan0 status 2>/dev/null | grep -q 'wpa_state=COMPLETED'; then
-            break
-        fi
-        sleep 1
-        j=$((j + 1))
-    done
-    if ! ifconfig wlan0 2>/dev/null | grep -q 'inet addr:'; then
-        udhcpc -i wlan0 -n -q >/dev/null 2>&1
-    fi
+    sleep 1
+    j=$((j + 1))
+done
+if ! ifconfig wlan0 2>/dev/null | grep -q 'inet addr:'; then
+    udhcpc -i wlan0 -n -q >/dev/null 2>&1
 fi
 """
 
@@ -400,13 +453,13 @@ def write_wifi_conf(serial, ssid, psk):
     return True, "OK"
 
 
-def push_dir_chunked_tar(serial, local_dir, remote_dir, label, tag="", max_chunk_bytes=10 * 1024 * 1024):
-    """按体积分包（每包<=10MB）打包为 tar 推送并即刻解包删除，避免 Windows 中文路径乱码与 /tmp 内存溢出"""
+def push_dir_chunked_tar(serial, local_dir, remote_dir, label, tag="", max_chunk_bytes=3 * 1024 * 1024):
+    """按体积分包（每包<=3MB）打包为 tar 推送并即刻解包删除，校验退出码，避免 Windows 中文路径乱码与 /tmp 内存溢出"""
     if not os.path.isdir(local_dir):
-        return 0
+        return True, 0, ""
     files = sorted(f for f in os.listdir(local_dir) if f != ".DS_Store" and os.path.isfile(os.path.join(local_dir, f)))
     if not files:
-        return 0
+        return True, 0, ""
     adb_shell(f"mkdir -p '{remote_dir}'", serial=serial)
 
     chunks = []
@@ -430,25 +483,31 @@ def push_dir_chunked_tar(serial, local_dir, remote_dir, label, tag="", max_chunk
         os.close(fd)
         remote_tar = f"/tmp/zhiban_pkg_p{idx}.tar"
         try:
-            with tarfile.open(tar_path, "w", format=tarfile.GNU_FORMAT) as tf:
+            with tarfile.open(tar_path, "w", format=tarfile.GNU_FORMAT, encoding="utf-8") as tf:
                 for fname in batch:
                     tf.add(os.path.join(local_dir, fname), arcname=fname)
             ok, err = adb_push_retry(tar_path, remote_tar, serial, timeout=180)
             if not ok:
-                log(f"{tag} [!] 推送 {label} 第 {idx}/{len(chunks)} 包失败: {err}")
                 adb_shell(f"rm -f {remote_tar}", serial=serial)
-                continue
-            adb_shell(
-                f"tar -xf {remote_tar} -C '{remote_dir}' && rm -f {remote_tar} && sync",
+                msg = f"推送 {label} 第 {idx}/{len(chunks)} 包失败: {err}"
+                log(f"{tag} [×] {msg}")
+                return False, total_pushed, msg
+            code, out = adb_shell(
+                f"tar -xf {remote_tar} -C '{remote_dir}'; rc=$?; rm -f {remote_tar}; sync; echo TAR_RC=$rc",
                 serial=serial,
                 timeout=120,
             )
+            if code != 0 or not re.search(r"(?m)^TAR_RC=0\r?$", out or ""):
+                detail = (out or "").strip()[-240:]
+                msg = f"解压 {label} 第 {idx}/{len(chunks)} 包失败（可能 U 盘空间不足或连接中断）: {detail}"
+                log(f"{tag} [×] {msg}")
+                return False, total_pushed, msg
             total_pushed += len(batch)
             log(f"{tag} {label} 第 {idx}/{len(chunks)} 包已写入（{len(batch)} 个文件）")
         finally:
             if os.path.exists(tar_path):
                 os.unlink(tar_path)
-    return total_pushed
+    return True, total_pushed, ""
 
 
 def push_tts_cache(serial, tag=""):
@@ -456,9 +515,20 @@ def push_tts_cache(serial, tag=""):
     return push_dir_chunked_tar(serial, tts_dir, "/mnt/udisk/tts_cache", "离线绘本音频缓存", tag=tag)
 
 
+def stop_ui_for_flash(serial):
+    """推大文件前先禁用软看门狗并安全停掉原厂 launcher / zhiban_ui，释放 ~15MB 内存防 /tmp OOM"""
+    adb_shell(
+        f"[ -x {UPGRADE}/watchdog_guard.sh ] && {UPGRADE}/watchdog_guard.sh --once 2>/dev/null; "
+        "killall mp_cli zhiban_ui launcher 2>/dev/null; "
+        "sync; echo 3 > /proc/sys/vm/drop_caches 2>/dev/null; true",
+        serial=serial,
+        timeout=15,
+    )
+
+
 def push_defaults(serial, tag):
     adb_shell(
-        "mkdir -p /mnt/udisk/books /mnt/udisk/videos /mnt/udisk/photos /mnt/udisk/music /mnt/udisk/tts_cache",
+        "mkdir -p /mnt/udisk/books /mnt/udisk/videos /mnt/udisk/photos /mnt/udisk/music /mnt/udisk/tts_cache /mnt/udisk/assets",
         serial=serial,
     )
     cfg_dir = os.path.join(DEFAULTS_DIR, "upgrade_cfg")
@@ -466,13 +536,15 @@ def push_defaults(serial, tag):
         for fname in sorted(os.listdir(cfg_dir)):
             lp = os.path.join(cfg_dir, fname)
             if os.path.isfile(lp):
-                adb_push_retry(lp, f"{UPGRADE}/{fname}", serial, timeout=20)
+                ok, err = adb_push_retry(lp, f"{UPGRADE}/{fname}", serial, timeout=20)
+                if not ok:
+                    return False, f"推送配置 {fname} 失败: {err}"
 
     udisk_dir = os.path.join(DEFAULTS_DIR, "udisk")
     pushed = 0
     if os.path.isdir(udisk_dir):
         for root, dirs, files in os.walk(udisk_dir):
-            for skip_d in ("tts_cache", "music"):
+            for skip_d in ("tts_cache", "music", "assets"):
                 if skip_d in dirs:
                     dirs.remove(skip_d)
             for fname in sorted(files):
@@ -484,30 +556,58 @@ def push_defaults(serial, tag):
                 rdir = os.path.dirname(rpath)
                 if rdir and rdir != "/mnt/udisk":
                     adb_shell(f"mkdir -p '{rdir}'", serial=serial)
-                if adb_push_retry(lp, rpath, serial, timeout=60)[0]:
-                    pushed += 1
-    pushed += push_dir_chunked_tar(
+                ok, err = adb_push_retry(lp, rpath, serial, timeout=60)
+                if not ok:
+                    return False, f"推送默认文件 {rel} 失败: {err}"
+                pushed += 1
+
+    ok, n_assets, err = push_dir_chunked_tar(
+        serial,
+        os.path.join(udisk_dir, "assets"),
+        "/mnt/udisk/assets",
+        "3D卡通与宠物素材",
+        tag=tag,
+    )
+    if not ok:
+        return False, err
+    pushed += n_assets
+
+    ok, n_music, err = push_dir_chunked_tar(
         serial,
         os.path.join(udisk_dir, "music"),
         "/mnt/udisk/music",
         "100首儿歌音频",
         tag=tag,
     )
-    pushed += push_tts_cache(serial, tag)
-    log(f"{tag} 4/5 默认内容、儿歌与 K12 题库已写入（共 {pushed} 个文件）")
+    if not ok:
+        return False, err
+    pushed += n_music
+
+    ok, n_tts, err = push_tts_cache(serial, tag)
+    if not ok:
+        return False, err
+    pushed += n_tts
+
+    log(f"{tag} 4/5 默认配置、3D 素材、100 首儿歌与 50 册离线绘本已写入（共 {pushed} 个文件）")
+    return True, "OK"
 
 
 def flash_one(serial, wifi_ssid=None, wifi_psk="", keep_identity=False, no_reboot=False):
     t0 = time.time()
     mac = get_device_mac(serial)
     tag = f"[{mac}]"
-    log(f"\n{tag} 开始完整刷机（小智语音助手 + ZhibanOS 第三方桌面）...")
+    log(f"\n{tag} 开始完整刷机（小智语音助手 + ZhibanOS 儿童学习机 v2.0）...")
 
     _, wr = adb_shell(f"mkdir -p {UPGRADE}/webapp && test -w {UPGRADE} && echo WR_OK", serial=serial)
     if "WR_OK" not in wr:
         return False, "/var/upgrade 不可写或 ADB 异常"
 
-    adb_shell("killall mp_cli zhiban_ui 2>/dev/null", serial=serial)
+    # 先写入看门狗守护脚本并执行一次禁用，再安全停掉原厂 launcher / zhiban_ui 释放 ~15MB 内存防 OOM
+    ok, err = push_text_file(WATCHDOG_GUARD_SH, f"{UPGRADE}/watchdog_guard.sh", serial)
+    if not ok:
+        return False, f"推送 watchdog_guard.sh 失败: {err}"
+    adb_shell(f"chmod 755 {UPGRADE}/watchdog_guard.sh", serial=serial)
+    stop_ui_for_flash(serial)
 
     for name, lpath in BINARIES.items():
         if not os.path.isfile(lpath):
@@ -531,7 +631,7 @@ def flash_one(serial, wifi_ssid=None, wifi_psk="", keep_identity=False, no_reboo
             ok, err = adb_push_retry(wp, f"{UPGRADE}/webapp/{wname}", serial, timeout=30)
             if not ok:
                 return False, f"推送 webapp/{wname} 失败: {err}"
-    log(f"{tag} 1/5 核心程序已推送 (xwebd + sair + zhiban_ui + mp_cli + 手机直连后台)")
+    log(f"{tag} 1/5 核心程序已推送 (xwebd + sair + zhiban_ui + mp_cli + 手机直连工作台)")
 
     scripts = {
         "launcher": LAUNCHER_SH,
@@ -568,7 +668,11 @@ def flash_one(serial, wifi_ssid=None, wifi_psk="", keep_identity=False, no_reboo
     else:
         log(f"{tag} 3/5 未设置预置 WiFi（将沿用机器人原厂已连接的 WiFi）")
 
-    push_defaults(serial, tag)
+    # 推大文件前再次确认停掉 UI/launcher 并回收页缓存，给 /tmp 留足空间
+    stop_ui_for_flash(serial)
+    ok, err = push_defaults(serial, tag)
+    if not ok:
+        return False, err
 
     _, test_out = adb_shell(f"{UPGRADE}/zhiban_ui --test", serial=serial, timeout=30)
     if "SELF_TEST: PASS" not in test_out:
@@ -580,15 +684,24 @@ def flash_one(serial, wifi_ssid=None, wifi_psk="", keep_identity=False, no_reboo
     else:
         adb_shell("sync && /sbin/reboot", serial=serial, timeout=10)
         log(f"{tag} 5/5 自检 PASS！机器人正在重启（耗时 {time.time() - t0:.1f}s）")
-        log("    提示：重启后约 25 秒进入 ZhibanOS 新桌面，刚开机前 25 秒为触屏防误触保护期。")
+        log("    提示：重启后约 25 秒进入 ZhibanOS 儿童学习机桌面，刚开机前 25 秒为触屏防误触保护期。")
     return True, "OK"
 
 
 def update_ui_only(serial):
     mac = get_device_mac(serial)
-    log(f"\n[{mac}] 仅更新 ZhibanOS 桌面与手机直连后台（保留小智配置与个人数据）...")
-    adb_shell("killall mp_cli zhiban_ui 2>/dev/null; mkdir -p /var/upgrade/webapp", serial=serial)
+    tag = f"[{mac}]"
+    log(f"\n{tag} 仅更新 ZhibanOS 桌面、开机脚本与学习素材（保留小智配置与个人数据）...")
+    adb_shell("mkdir -p /var/upgrade/webapp /mnt/udisk/assets /mnt/udisk/tts_cache", serial=serial)
+    ok, err = push_text_file(WATCHDOG_GUARD_SH, f"{UPGRADE}/watchdog_guard.sh", serial)
+    if not ok:
+        return False, f"推送 watchdog_guard.sh 失败: {err}"
+    adb_shell(f"chmod 755 {UPGRADE}/watchdog_guard.sh", serial=serial)
+    stop_ui_for_flash(serial)
+
     for name in ("zhiban_ui", "mp_cli"):
+        if not os.path.isfile(BINARIES[name]):
+            return False, f"刷机包缺少文件: {BINARIES[name]}"
         ok, err = adb_push_retry(BINARIES[name], f"{UPGRADE}/{name}.tmp", serial, timeout=90)
         if not ok:
             return False, f"推送 {name} 失败: {err}"
@@ -601,27 +714,56 @@ def update_ui_only(serial):
     for wname in ("index.html", "manifest.json"):
         wp = os.path.join(WEBAPP_DIR, wname)
         if os.path.isfile(wp):
-            adb_push_retry(wp, f"{UPGRADE}/webapp/{wname}", serial, timeout=30)
+            ok, err = adb_push_retry(wp, f"{UPGRADE}/webapp/{wname}", serial, timeout=30)
+            if not ok:
+                return False, f"推送 webapp/{wname} 失败: {err}"
     for fname, content in (
         ("launcher", LAUNCHER_SH),
         ("run_ui.sh", RUN_UI_SH),
         ("boot_ui.sh", BOOT_UI_SH),
         ("test.sh", TEST_SH),
+        ("boot_watchdog.sh", BOOT_WATCHDOG_SH),
         ("watchdog_guard.sh", WATCHDOG_GUARD_SH),
         ("pure_adb.sh", PURE_ADB_SH),
+        ("prewifi.sh", PREWIFI_SH),
     ):
-        push_text_file(content, f"{UPGRADE}/{fname}", serial)
+        ok, err = push_text_file(content, f"{UPGRADE}/{fname}", serial)
+        if not ok:
+            return False, f"推送 {fname} 失败: {err}"
     adb_shell(
         f"chmod 755 {UPGRADE}/launcher {UPGRADE}/run_ui.sh {UPGRADE}/boot_ui.sh "
-        f"{UPGRADE}/test.sh {UPGRADE}/watchdog_guard.sh {UPGRADE}/pure_adb.sh",
+        f"{UPGRADE}/test.sh {UPGRADE}/boot_watchdog.sh {UPGRADE}/watchdog_guard.sh "
+        f"{UPGRADE}/pure_adb.sh {UPGRADE}/prewifi.sh; "
+        f"touch {UPGRADE}/.boot_alive_marker; echo 0 > {UPGRADE}/.boot_crash_count",
         serial=serial,
     )
-    push_tts_cache(serial, f"[{mac}]")
+
+    udisk_dir = os.path.join(DEFAULTS_DIR, "udisk")
+    storybooks_local = os.path.join(udisk_dir, "storybooks.txt")
+    if os.path.isfile(storybooks_local):
+        ok, err = adb_push_retry(storybooks_local, "/mnt/udisk/storybooks.txt", serial, timeout=60)
+        if not ok:
+            return False, f"推送 storybooks.txt 失败: {err}"
+
+    ok, _, err = push_dir_chunked_tar(
+        serial,
+        os.path.join(udisk_dir, "assets"),
+        "/mnt/udisk/assets",
+        "3D卡通与宠物素材",
+        tag=tag,
+    )
+    if not ok:
+        return False, err
+
+    ok, _, err = push_tts_cache(serial, tag)
+    if not ok:
+        return False, err
+
     _, test_out = adb_shell(f"{UPGRADE}/zhiban_ui --test", serial=serial, timeout=30)
     if "SELF_TEST: PASS" not in test_out:
         return False, f"自检未通过: {test_out.strip()[-160:]}"
     adb_shell("sync && /sbin/reboot", serial=serial, timeout=10)
-    log(f"[{mac}] 更新完成，机器人正在重启！")
+    log(f"{tag} 更新完成，机器人正在重启！")
     return True, "OK"
 
 
@@ -650,7 +792,7 @@ def inspect_one(serial):
     log(f"  小智运行状态    : {state_val} | 已激活={activated}")
     log(f"  小智 6 位激活码 : {code_val}")
     if code_val == "--" and activated != "True":
-        log("  提示：若激活码暂为 --，请确认机器人已连上 WiFi，等待 15 秒后喊「小班小班」或重试查询。")
+        log("  提示：若激活码暂为 --，请确认机器人已连上 WiFi，等待 15 秒后喊「智伴智伴」（或自定义唤醒词）或重试查询。")
     log("===================================================")
     return mac
 
@@ -663,9 +805,13 @@ def restore_factory(serial):
         f"rm -rf {UPGRADE}/launcher {UPGRADE}/zhiban_ui {UPGRADE}/mp_cli {UPGRADE}/mp_cli.real {UPGRADE}/reboot "
         f"{UPGRADE}/watchdog_guard.sh {UPGRADE}/pure_adb.sh {UPGRADE}/webapp "
         f"{UPGRADE}/run_ui.sh {UPGRADE}/boot_ui.sh {UPGRADE}/prewifi.sh {UPGRADE}/prewifi.conf "
-        f"{UPGRADE}/xwebd {UPGRADE}/sair {UPGRADE}/sair_backup {UPGRADE}/test.sh "
-        f"{UPGRADE}/boot_watchdog.sh {UPGRADE}/xwplug-* {UPGRADE}/.client_id {UPGRADE}/.ws_config "
-        f"{UPGRADE}/.mcp_endpoint {UPGRADE}/xiaozhi.log {UPGRADE}/xwebd.log; sync && /sbin/reboot",
+        f"{UPGRADE}/xwebd {UPGRADE}/sair {UPGRADE}/sair_backup {UPGRADE}/use_limit_exhausted.mp3 "
+        f"{UPGRADE}/test.sh {UPGRADE}/boot_watchdog.sh {UPGRADE}/xwplug-* "
+        f"{UPGRADE}/.boot_push_disable {UPGRADE}/.listening_mode "
+        f"{UPGRADE}/.boot_alive_marker {UPGRADE}/.boot_crash_count "
+        f"{UPGRADE}/.client_id {UPGRADE}/.ws_config {UPGRADE}/.mcp_endpoint "
+        f"{UPGRADE}/xiaozhi.log {UPGRADE}/xwebd.log {UPGRADE}/crash.log {UPGRADE}/sair.pid "
+        f"{UPGRADE}/*.tmp; sync && /sbin/reboot",
         serial=serial,
         timeout=15,
     )
@@ -715,8 +861,8 @@ def prompt_wifi_optional():
 
 def interactive_menu():
     log("============================================================")
-    log("   智伴机器人 1X (GS705B) 一键刷机工具")
-    log("   集成：小智 AI 语音助手 + ZhibanOS v4.0 桌面（由@李明殊 定制开发）+ 手机直连后台")
+    log("   智伴机器人 1X (GS705B) 儿童学习机一键刷机工具")
+    log("   集成：小智 AI 语音助手 + ZhibanOS 儿童学习机 v2.0 + 手机直连工作台")
     log("============================================================")
     while True:
         log("\n请选择操作（输入数字后按回车）：")

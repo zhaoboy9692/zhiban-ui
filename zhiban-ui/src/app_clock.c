@@ -40,8 +40,10 @@ static const char *g_repeat_names[4] = {"每天", "工作日", "周末", "仅一
 
 static Alarm g_alarms[ALARM_MAX];
 static int g_alarm_count = 0;
-static int g_edit = -1;   /* index in edit modal, -1 = closed */
-static int g_ring = -1;   /* index currently ringing, -1 = silent */
+static int g_edit = -1;      /* index in edit modal, -1 = closed */
+static int g_edit_is_new = 0;/* 1 = drafting a new alarm not yet committed */
+static Alarm g_edit_draft;   /* uncommitted draft so cancel rolls back cleanly */
+static int g_ring = -1;      /* index currently ringing, -1 = silent */
 static uint64_t g_ring_start = 0;
 static uint64_t g_ring_next_beep = 0;
 static uint64_t g_snooze_at = 0;
@@ -102,21 +104,20 @@ static void alarm_load(void) {
     fclose(f);
 }
 
-static void alarm_add(void) {
+static void alarm_begin_add(void) {
     if (g_alarm_count >= ALARM_MAX) return;
-    Alarm *a = &g_alarms[g_alarm_count];
-    memset(a, 0, sizeof(*a));
+    memset(&g_edit_draft, 0, sizeof(g_edit_draft));
     time_t now = time(NULL);
     struct tm tmv;
     localtime_r(&now, &tmv);
-    a->hour = (tmv.tm_hour + 1) % 24;
-    a->minute = 0;
-    a->repeat = 0;
-    a->enabled = 1;
-    a->label_idx = 0;
-    a->last_day = 0;
+    g_edit_draft.hour = (tmv.tm_hour + 1) % 24;
+    g_edit_draft.minute = 0;
+    g_edit_draft.repeat = 0;
+    g_edit_draft.enabled = 1;
+    g_edit_draft.label_idx = 0;
+    g_edit_draft.last_day = 0;
     g_edit = g_alarm_count;
-    g_alarm_count++;
+    g_edit_is_new = 1;
 }
 
 static void alarm_delete(int idx) {
@@ -124,8 +125,11 @@ static void alarm_delete(int idx) {
     for (int i = idx; i + 1 < g_alarm_count; i++) g_alarms[i] = g_alarms[i + 1];
     g_alarm_count--;
     if (g_ring == idx) g_ring = -1;
-    if (g_ring > idx) g_ring--;
-    if (g_snooze_alarm > idx) g_snooze_alarm--;
+    else if (g_ring > idx) g_ring--;
+    if (g_snooze_alarm == idx) { g_snooze_alarm = -1; g_snooze_at = 0; }
+    else if (g_snooze_alarm > idx) g_snooze_alarm--;
+    if (g_edit == idx && !g_edit_is_new) { g_edit = -1; }
+    else if (g_edit > idx) g_edit--;
     memset(&g_alarms[g_alarm_count], 0, sizeof(Alarm));
 }
 
@@ -137,6 +141,11 @@ static void alarm_start_ring(int idx, AppState *st) {
     g_ring_reports = 3;
     fm_pause_if_playing();
     zen_pause_if_playing();
+    video_pause_if_playing();
+    ebook_tts_stop();
+    english_study_stop_audio();
+    classical_study_stop_audio();
+    storybook_stop_audio();
     g_alarms[idx].last_day = alarm_today();
     if (g_alarms[idx].repeat == 3) g_alarms[idx].enabled = 0;
     alarm_save();
@@ -149,6 +158,10 @@ void clock_alarm_init(void) {
 
 void clock_alarm_reload(void) {
     alarm_load();
+    g_edit = -1;
+    g_edit_is_new = 0;
+    if (g_ring >= g_alarm_count) g_ring = -1;
+    if (g_snooze_alarm >= g_alarm_count) { g_snooze_alarm = -1; g_snooze_at = 0; }
 }
 
 int clock_alarm_is_ringing(void) {
@@ -156,6 +169,21 @@ int clock_alarm_is_ringing(void) {
 }
 
 void clock_alarm_bg_tick(AppState *st) {
+    /* 番茄钟后台推进：切离时钟页也能持续倒计时并到点响铃，按真实经过秒数扣减 */
+    if (g_pomo_running && st->now_ms >= g_pomo_last_ms + 1000) {
+        uint64_t elapsed_sec = (st->now_ms - g_pomo_last_ms) / 1000;
+        g_pomo_last_ms += elapsed_sec * 1000;
+        if ((uint64_t)g_pomo_remain <= elapsed_sec) {
+            g_pomo_remain = 0;
+            g_pomo_running = 0;
+            g_pomo_done = 1;
+            if (!sound_fx_is_busy()) sound_fx_play(SFX_ALARM);
+        } else {
+            g_pomo_remain -= (int)elapsed_sec;
+        }
+        if (st->screen == SCREEN_CLOCK && g_tab == 1) st->need_redraw = 1;
+    }
+
     if (g_ring_reports > 0) {
         g_ring_reports--;
         st->need_redraw = 1;
@@ -225,19 +253,19 @@ int clock_alarm_handle_overlay(AppState *st, int x, int y) {
 
 static void alarm_button(Rect r, const char *label, uint16_t color, int px) {
     gfx_fill_round_rect_alpha(r.x, r.y, r.w, r.h, 14, color, 235);
-    gfx_draw_text_centered(r, label, px, COL_TEXT);
+    gfx_draw_text_centered(r, label, px, rgb565(255, 255, 255));
 }
 
 void clock_alarm_render_overlay(AppState *st) {
-    if (g_ring < 0) return;
+    if (g_ring < 0 || g_ring >= g_alarm_count) return;
     int w = gfx_width(), h = gfx_height();
     const Alarm *a = &g_alarms[g_ring];
 
     gfx_fill_rect_alpha(0, 0, w, h, rgb565(0, 0, 0), 205);
 
     Rect card = {90, 70, w - 180, 340};
-    gfx_fill_round_rect_alpha(card.x, card.y, card.w, card.h, 26, rgb565(24, 34, 56), 240);
-    gfx_stroke_round_rect(card.x, card.y, card.w, card.h, 26, 2, COL_CYAN);
+    gfx_fill_round_rect_alpha(card.x, card.y, card.w, card.h, 26, rgb565(24, 34, 56), 245);
+    gfx_stroke_round_rect(card.x, card.y, card.w, card.h, 26, 2, rgb565(96, 165, 250));
 
     /* Pulsing bell */
     int cx = card.x + card.w / 2;
@@ -249,17 +277,17 @@ void clock_alarm_render_overlay(AppState *st) {
 
     char tbuf[16];
     snprintf(tbuf, sizeof(tbuf), "%02d:%02d", a->hour, a->minute);
-    gfx_draw_text_centered((Rect){card.x, card.y + 74, card.w, 90}, tbuf, 76, COL_TEXT);
+    gfx_draw_text_centered((Rect){card.x, card.y + 74, card.w, 90}, tbuf, 76, rgb565(255, 255, 255));
 
     char sub[64];
     snprintf(sub, sizeof(sub), "%s · %s", g_alarm_labels[a->label_idx], g_repeat_names[a->repeat]);
-    gfx_draw_text_centered((Rect){card.x, card.y + 168, card.w, 30}, sub, 24, COL_CYAN);
+    gfx_draw_text_centered((Rect){card.x, card.y + 168, card.w, 30}, sub, 24, rgb565(255, 255, 255));
 
-    gfx_draw_text_centered((Rect){card.x, card.y + 202, card.w, 26}, "时间到了，起来动一动", 19, COL_MUTED);
+    gfx_draw_text_centered((Rect){card.x, card.y + 202, card.w, 26}, "时间到了，起来动一动", 19, rgb565(255, 255, 255));
 
     Rect b_stop = {card.x + 70, card.y + card.h - 92, 220, 70};
     Rect b_snooze = {card.x + card.w - 290, card.y + card.h - 92, 220, 70};
-    alarm_button(b_stop, "停止响铃", COL_ROSE, 24);
+    alarm_button(b_stop, "停止响铃", rgb565(225, 58, 78), 24);
     alarm_button(b_snooze, "稍后 5 分钟", rgb565(37, 99, 235), 24);
 }
 
@@ -285,22 +313,22 @@ static int hit_tab(const Rect tabs[TAB_COUNT], int x, int y) {
 }
 
 /* ================== Alarm tab rows ================== */
-#define ALARM_ROW_H 56
-#define ALARM_ROW_STEP 66
+#define ALARM_ROW_H 52
+#define ALARM_ROW_STEP 58
 
 static Rect alarm_row_rect(int i) {
-    int y0 = TOPBAR_H + 84;
+    int y0 = TOPBAR_H + 74;
     return (Rect){26, y0 + i * ALARM_ROW_STEP, gfx_width() - 52, ALARM_ROW_H};
 }
 
 static Rect alarm_toggle_rect(int i) {
     Rect r = alarm_row_rect(i);
-    return (Rect){r.x + r.w - 44 - 64, r.y + 16, 44, 24};
+    return (Rect){r.x + r.w - 44 - 64, r.y + 14, 44, 24};
 }
 
 static Rect alarm_del_rect(int i) {
     Rect r = alarm_row_rect(i);
-    return (Rect){r.x + r.w - 40, r.y + 12, 40, 32};
+    return (Rect){r.x + r.w - 44, r.y + 10, 44, 32};
 }
 
 static void render_alarm_tab(AppState *st) {
@@ -319,24 +347,24 @@ static void render_alarm_tab(AppState *st) {
 
         char tbuf[16];
         snprintf(tbuf, sizeof(tbuf), "%02d:%02d", a->hour, a->minute);
-        gfx_draw_text_bold(r.x + 8, r.y + 6, tbuf, 34, a->enabled ? UI->ink : UI->muted);
+        gfx_draw_text_bold(r.x + 8, r.y + 4, tbuf, 32, a->enabled ? UI->ink : UI->muted);
 
         char desc[64];
         snprintf(desc, sizeof(desc), "%s · %s", g_repeat_names[a->repeat], g_alarm_labels[a->label_idx]);
-        gfx_draw_text(r.x + 150, r.y + 10, desc, 17, a->enabled ? UI->ink_soft : UI->muted);
-        gfx_draw_text(r.x + 150, r.y + 34, a->enabled ? "到点自动响铃" : "已关闭", UI_T_LABEL, UI->muted);
+        gfx_draw_text(r.x + 150, r.y + 6, desc, 17, a->enabled ? UI->ink_soft : UI->muted);
+        gfx_draw_text(r.x + 150, r.y + 30, a->enabled ? "到点自动响铃" : "已关闭", UI_T_LABEL, UI->muted);
 
         Rect tg = alarm_toggle_rect(i);
         ui_switch(tg.x, tg.y, a->enabled);
 
         Rect dl = alarm_del_rect(i);
-        int cx = dl.x + 14, cy = dl.y + 16;
+        int cx = dl.x + 22, cy = dl.y + 16;
         gfx_draw_line(cx - 6, cy - 6, cx + 6, cy + 6, 2, UI->muted);
         gfx_draw_line(cx + 6, cy - 6, cx - 6, cy + 6, 2, UI->muted);
     }
 
     if (g_alarm_count > 0) {
-        gfx_draw_text_centered((Rect){0, h - 30, w, 22},
+        gfx_draw_text_centered((Rect){0, h - 28, w, 22},
                                "点时间可修改，右侧开关控制启用", 13, UI->muted);
     }
     (void)st;
@@ -350,9 +378,10 @@ static void render_alarm_editor(void) {
     gfx_fill_round_rect(m.x, m.y, m.w, m.h, 24, UI->surface);
     gfx_stroke_round_rect(m.x, m.y, m.w, m.h, 24, 1, UI->hairline);
 
-    gfx_draw_text_centered((Rect){m.x, m.y + 18, m.w, 24}, "编辑闹钟", UI_T_LABEL, UI->muted);
+    gfx_draw_text_centered((Rect){m.x, m.y + 18, m.w, 24},
+                           g_edit_is_new ? "新建闹钟" : "编辑闹钟", UI_T_LABEL, UI->muted);
 
-    Alarm *a = &g_alarms[g_edit];
+    Alarm *a = &g_edit_draft;
     char tbuf[16];
     snprintf(tbuf, sizeof(tbuf), "%02d:%02d", a->hour, a->minute);
     gfx_draw_text_centered((Rect){m.x, m.y + 46, m.w, 90}, tbuf, 68, UI->ink);
@@ -381,7 +410,7 @@ static void alarm_editor_event(AppState *st, const TouchEvent *ev) {
     if (ev->type != TOUCH_TAP) return;
     int w = gfx_width();
     Rect m = {60, 40, w - 120, 400};
-    Alarm *a = &g_alarms[g_edit];
+    Alarm *a = &g_edit_draft;
     int bx = m.x + 96;
     int y1 = m.y + 148;
     int y2 = m.y + 214;
@@ -402,17 +431,29 @@ static void alarm_editor_event(AppState *st, const TouchEvent *ev) {
     } else if (rect_contains((Rect){bx, y3, 140, 54}, ev->x, ev->y)) {
         a->last_day = 0;
         a->enabled = 1;
+        if (g_edit_is_new) {
+            if (g_alarm_count < ALARM_MAX) g_alarms[g_alarm_count++] = g_edit_draft;
+        } else if (g_edit >= 0 && g_edit < g_alarm_count) {
+            g_alarms[g_edit] = g_edit_draft;
+        }
         g_edit = -1;
+        g_edit_is_new = 0;
         alarm_save();
     } else if (rect_contains((Rect){bx + 156, y3, 140, 54}, ev->x, ev->y)) {
         g_edit = -1;
+        g_edit_is_new = 0;
     } else if (rect_contains((Rect){bx + 312, y3, 140, 54}, ev->x, ev->y)) {
         int idx = g_edit;
+        int is_new = g_edit_is_new;
         g_edit = -1;
-        alarm_delete(idx);
-        alarm_save();
+        g_edit_is_new = 0;
+        if (!is_new && idx >= 0 && idx < g_alarm_count) {
+            alarm_delete(idx);
+            alarm_save();
+        }
     } else if (!rect_contains(m, ev->x, ev->y)) {
-        g_edit = -1;   /* 点遮罩关掉 */
+        g_edit = -1;   /* 点遮罩关掉，自动回滚草稿 */
+        g_edit_is_new = 0;
     }
     st->need_redraw = 1;
 }
@@ -442,7 +483,7 @@ void clock_app_handle_event(AppState *st, const TouchEvent *ev) {
         return;
     }
     if (g_tab == 1) {
-        int y_pre = TOPBAR_H + 72;
+        int y_pre = TOPBAR_H + 80;
         Rect p25 = {w / 2 - 225, y_pre, 140, 50};
         Rect p15 = {w / 2 - 70,  y_pre, 140, 50};
         Rect p05 = {w / 2 + 85,  y_pre, 140, 50};
@@ -486,8 +527,7 @@ void clock_app_handle_event(AppState *st, const TouchEvent *ev) {
         Rect b_add = {w - 172, TOPBAR_H + 10, 152, 52};
         if (rect_contains(b_add, ev->x, ev->y)) {
             if (g_alarm_count < ALARM_MAX) {
-                alarm_add();
-                alarm_save();
+                alarm_begin_add();
             }
             st->need_redraw = 1;
             return;
@@ -495,7 +535,7 @@ void clock_app_handle_event(AppState *st, const TouchEvent *ev) {
         for (int i = 0; i < g_alarm_count; i++) {
             Rect row = alarm_row_rect(i);
             if (!rect_contains(row, ev->x, ev->y)) continue;
-            if (rect_contains(alarm_toggle_rect(i), ev->x, ev->y)) {
+            if (rect_contains_pad(alarm_toggle_rect(i), ev->x, ev->y, 12)) {
                 g_alarms[i].enabled = !g_alarms[i].enabled;
                 g_alarms[i].last_day = 0;
                 alarm_save();
@@ -503,7 +543,9 @@ void clock_app_handle_event(AppState *st, const TouchEvent *ev) {
                 alarm_delete(i);
                 alarm_save();
             } else {
+                g_edit_draft = g_alarms[i];
                 g_edit = i;
+                g_edit_is_new = 0;
             }
             st->need_redraw = 1;
             return;
@@ -512,18 +554,7 @@ void clock_app_handle_event(AppState *st, const TouchEvent *ev) {
 }
 
 void clock_app_tick(AppState *st) {
-    if (g_pomo_running && st->now_ms - g_pomo_last_ms >= 1000) {
-        g_pomo_last_ms += 1000;
-        if (g_pomo_remain > 0) {
-            g_pomo_remain--;
-            if (g_pomo_remain == 0) {
-                g_pomo_running = 0;
-                g_pomo_done = 1;
-                if (!sound_fx_is_busy()) sound_fx_play(SFX_ALARM);
-            }
-            st->need_redraw = 1;
-        }
-    }
+    /* 番茄钟倒计时已在 clock_alarm_bg_tick 中全局驱动 */
     if (g_tab == 0 && st->now_ms - g_last_sec_draw >= 500) {
         g_last_sec_draw = st->now_ms;
         st->need_redraw = 1;
@@ -590,7 +621,7 @@ void clock_app_render(AppState *st) {
                                nbuf[0] ? nbuf : "还没有闹钟，点右上「闹钟」新建", 15, UI->muted);
     } else if (g_tab == 1 || g_tab == 2) {
         int is_pomo = (g_tab == 1);
-        int y_pre = TOPBAR_H + 84;
+        int y_pre = TOPBAR_H + 80;
         Rect p25 = {w / 2 - 225, y_pre, 140, 50};
         Rect p15 = {w / 2 - 70,  y_pre, 140, 50};
         Rect p05 = {w / 2 + 85,  y_pre, 140, 50};
@@ -608,16 +639,16 @@ void clock_app_render(AppState *st) {
             snprintf(bbuf, sizeof(bbuf), "%02d:%02d.%d", (int)(ms / 60000), (int)((ms / 1000) % 60),
                      (int)((ms / 100) % 10));
         }
-        gfx_draw_text_centered((Rect){0, is_pomo ? 226 : 200, w, 110}, bbuf, 92,
+        gfx_draw_text_centered((Rect){0, is_pomo ? 214 : 200, w, 108}, bbuf, 90,
                                (is_pomo && g_pomo_done) ? UI->accent : UI->ink);
 
         if (is_pomo) {
-            int bar_w = 420, bar_x = w / 2 - bar_w / 2, bar_y = 350;
+            int bar_w = 420, bar_x = w / 2 - bar_w / 2, bar_y = 338;
             gfx_fill_round_rect(bar_x, bar_y, bar_w, 8, 4, UI->surface_alt);
             int fill_w = (g_pomo_preset > 0) ? (bar_w * g_pomo_remain) / g_pomo_preset : 0;
             if (fill_w > 0) gfx_fill_round_rect(bar_x, bar_y, fill_w, 8, 4, UI->accent);
             if (g_pomo_done) {
-                gfx_draw_text_centered((Rect){0, 306, w, 28}, "专注完成，休息一下", 18, UI->accent);
+                gfx_draw_text_centered((Rect){0, 360, w, 30}, "专注完成，休息一下", 18, UI->accent);
             }
         }
 
@@ -666,23 +697,33 @@ void clock_alarm_next_summary(char *buf, size_t cap) {
     buf[0] = 0;
     if (g_alarm_count <= 0) return;
     int next_idx = -1;
-    int next_minutes = 24 * 60 + 1;
+    int next_minutes = 8 * 24 * 60 + 1;
     time_t now = time(NULL);
     struct tm tmv;
     localtime_r(&now, &tmv);
     int now_m = tmv.tm_hour * 60 + tmv.tm_min;
+    int today = (tmv.tm_year + 1900) * 10000 + (tmv.tm_mon + 1) * 100 + tmv.tm_mday;
     for (int i = 0; i < g_alarm_count; i++) {
         const Alarm *a = &g_alarms[i];
         if (!a->enabled) continue;
         int al_m = a->hour * 60 + a->minute;
-        int delta = al_m - now_m;
-        if (delta < 0) delta += 24 * 60;
-        if (delta < next_minutes) { next_minutes = delta; next_idx = i; }
+        for (int day_off = 0; day_off <= 7; day_off++) {
+            int delta = day_off * 24 * 60 + (al_m - now_m);
+            if (day_off == 0 && (delta < 0 || a->last_day == today)) continue;
+            int wd = (tmv.tm_wday + day_off) % 7;
+            if (a->repeat == 1 && (wd == 0 || wd == 6)) continue;
+            if (a->repeat == 2 && (wd >= 1 && wd <= 5)) continue;
+            if (delta < next_minutes) { next_minutes = delta; next_idx = i; }
+            break;
+        }
     }
     if (next_idx < 0) return;
     if (next_minutes < 60)
         snprintf(buf, cap, "闹钟 %02d:%02d · %d 分钟后", g_alarms[next_idx].hour, g_alarms[next_idx].minute, next_minutes);
-    else
+    else if (next_minutes < 24 * 60)
         snprintf(buf, cap, "闹钟 %02d:%02d · %d 小时 %d 分后", g_alarms[next_idx].hour, g_alarms[next_idx].minute,
                  next_minutes / 60, next_minutes % 60);
+    else
+        snprintf(buf, cap, "闹钟 %02d:%02d · %d 天后", g_alarms[next_idx].hour, g_alarms[next_idx].minute,
+                 next_minutes / (24 * 60));
 }

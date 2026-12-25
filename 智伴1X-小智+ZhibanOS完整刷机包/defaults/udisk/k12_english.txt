@@ -59,7 +59,7 @@
 1|4|动物与食物|tomato|/te'ma:teu/|n. 西红柿；番茄|red tomato; tomato soup|Mom made warm tomato and egg soup.|妈妈煮了热乎乎的番茄鸡蛋汤。|复数加 es -> tomatoes（有生命蔬果）
 1|4|动物与食物|strawberry|/'stro:beri/|n. 草莓|sweet strawberry; strawberry jam|Fresh strawberries taste sweet and juicy.|新鲜草莓吃起来又甜又多汁。|straw(稻草)+berry(浆果)，复数 strawberries
 1|4|动物与食物|sandwich|/'saenwitsh/|n. 三明治|ham sandwich; make a sandwich|I packed a cheese sandwich for the picnic.|我为野餐准备了一份芝士三明治。|复数加 es -> sandwiches
-1|4|动物与食物|honey|/'hani/|n. 蜂蜜；亲爱的|sweet honey; bee honey|Busy bees make golden honey from flowers.|勤劳的小蜜蜂采花酿出金色蜂蜜。|不可数名词，注意 o 发 /ʌ/
+1|4|动物与食物|honey|/'hani/|n. 蜂蜜；亲爱的|sweet honey; bee honey|Busy bees make golden honey from flowers.|勤劳的小蜜蜂采花酿出金色蜂蜜。|不可数名词，注意 o 发 /^/
 1|4|动物与食物|delicious|/di'lishes/|adj. 美味的；可口的|delicious meal; taste delicious|Grandpa's dumplings are always delicious.|爷爷包的饺子总是格外美味。|近义词 tasty / yummy
 1|4|动物与食物|healthy|/'helthi/|adj. 健康的；有益健康的|healthy food; keep healthy|Sleep early to stay active and healthy.|早睡才能保持活力与健康。|名词 health + y 变形容词
 1|4|动物与食物|thirsty|/'the:sti/|adj. 口渴的；渴望的|feel thirsty; thirsty for knowledge|Drink warm water when you feel thirsty.|口渴时要喝温水。|引申：be thirsty for knowledge 渴求知识

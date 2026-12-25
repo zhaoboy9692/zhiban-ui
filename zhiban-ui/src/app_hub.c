@@ -24,15 +24,15 @@ static const HubItem g_learn_items[8] = {
 };
 
 static const HubItem g_audio_items[3] = {
-    {SCREEN_AUDIO_ZEN, "音乐播放", "儿歌 · 故事 · 白噪音", "ic_audio.png", rgb565(255, 112, 158)},
-    {SCREEN_FM,        "网络 FM",  "精选在线电台",         "ic_voice.png", rgb565(54, 186, 248)},
-    {SCREEN_TRANSLATE, "双语翻译", "中英互译 · 点读发音",  "ic_learn.png", rgb565(68, 206, 142)}
+    {SCREEN_AUDIO_ZEN, "音乐播放", "儿歌·故事·白噪音", "ic_audio.png", rgb565(255, 112, 158)},
+    {SCREEN_FM,        "网络 FM",  "精选在线电台",     "ic_voice.png", rgb565(54, 186, 248)},
+    {SCREEN_TRANSLATE, "双语翻译", "中英互译·点读发音", "ic_learn.png", rgb565(68, 206, 142)}
 };
 
 static const HubItem g_tool_items[3] = {
-    {SCREEN_CLOCK,    "时钟闹钟",   "大时钟 · 番茄 · 闹钟", "ic_sleep.png", rgb565(112, 148, 255)},
-    {SCREEN_WEATHER,  "实时天气",   "自动定位今日天气",     "ic_wifi.png",  rgb565(255, 180, 62)},
-    {SCREEN_TODO_CAL, "好习惯待办", "每日打卡养成好习惯",   "ic_chest.png", rgb565(56, 204, 138)}
+    {SCREEN_CLOCK,    "时钟闹钟",   "大时钟·番茄·闹钟", "ic_sleep.png", rgb565(112, 148, 255)},
+    {SCREEN_WEATHER,  "实时天气",   "自动定位今日天气", "ic_wifi.png",  rgb565(255, 180, 62)},
+    {SCREEN_TODO_CAL, "好习惯待办", "每日打卡养成好习惯", "ic_chest.png", rgb565(56, 204, 138)}
 };
 
 static const HubItem *get_hub_data(ScreenId screen, const char **title_out, int *count_out) {
@@ -78,7 +78,7 @@ void hub_render(AppState *st) {
     /* 顶栏 */
     Rect b_back = {18, 14, 108, 46};
     gfx_fill_round_rect(b_back.x, b_back.y, b_back.w, b_back.h, 23, kt->back_btn);
-    gfx_draw_text_centered(b_back, "‹ 返回", 20, rgb565(255, 255, 255));
+    gfx_draw_text_centered(b_back, "< 返回", 20, rgb565(255, 255, 255));
 
     gfx_draw_text_centered((Rect){180, 14, 440, 46}, title, 28, kt->title_ink);
 
@@ -96,9 +96,11 @@ void hub_render(AppState *st) {
         gfx_fill_round_rect(bar.x, bar.y, bar.w, bar.h, 16, rgb565(255, 255, 255));
         gfx_stroke_round_rect(bar.x, bar.y, bar.w, bar.h, 16, 1, kt->card_border);
         char lb[128];
-        snprintf(lb, sizeof(lb), "今日已学：识字 %d  ·  数学 %d  ·  古诗 %d  ·  英语 %d   (每次答对 +3 星星!)",
+        snprintf(lb, sizeof(lb), "今日已学: 识字%d · 数学%d · 古诗%d · 英语%d (答对+3星)",
                  th, tm, tp, te);
-        gfx_draw_text_centered(bar, lb, 15, kt->accent);
+        gfx_set_clip(bar.x + 8, bar.y, bar.w - 16, bar.h);
+        gfx_draw_text_centered(bar, lb, 13, kt->accent);
+        gfx_reset_clip();
     }
 
     for (int i = 0; i < count; i++) {
@@ -122,8 +124,10 @@ void hub_render(AppState *st) {
             }
             gfx_draw_text_centered((Rect){r.x + 10, r.y + 150, r.w - 20, 38},
                                    items[i].title, 25, kt->title_ink);
-            gfx_draw_text_centered((Rect){r.x + 10, r.y + 198, r.w - 20, 30},
-                                   items[i].sub, 15, kt->sub_ink);
+            gfx_set_clip(r.x + 8, r.y + 196, r.w - 16, 34);
+            gfx_draw_text_centered((Rect){r.x + 8, r.y + 198, r.w - 16, 30},
+                                   items[i].sub, 13, kt->sub_ink);
+            gfx_reset_clip();
         }
     }
 }

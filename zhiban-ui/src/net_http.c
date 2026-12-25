@@ -38,6 +38,21 @@ static int parse_url(const char *url, char *host, size_t hlen,
     return 0;
 }
 
+static int send_all_retry(int sock, const void *buf, size_t len) {
+    const uint8_t *p = (const uint8_t *)buf;
+    size_t sent = 0;
+    while (sent < len) {
+        ssize_t n = send(sock, p + sent, len - sent, 0);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            return -1;
+        }
+        if (n == 0) return -1;
+        sent += (size_t)n;
+    }
+    return 0;
+}
+
 static int http_request(const char *method, const char *url,
                         const char *auth_bearer, const char *json_body,
                         char *out_buf, size_t out_cap) {
@@ -102,13 +117,22 @@ static int http_request(const char *method, const char *url,
                 "Content-Type: application/json\r\nContent-Length: %zu\r\nConnection: close\r\n\r\n",
                 method, path, host, blen);
         }
-        send(sock, req, (size_t)req_len, 0);
-        if (blen > 0) send(sock, json_body, blen, 0);
+        if (send_all_retry(sock, req, (size_t)req_len) != 0) {
+            close(sock);
+            return -5;
+        }
+        if (blen > 0 && send_all_retry(sock, json_body, blen) != 0) {
+            close(sock);
+            return -5;
+        }
     } else {
         req_len = snprintf(req, sizeof(req),
             "%s %s HTTP/1.0\r\nHost: %s\r\nUser-Agent: ZhibanOS/2.0\r\nConnection: close\r\n\r\n",
             method, path, host);
-        send(sock, req, (size_t)req_len, 0);
+        if (send_all_retry(sock, req, (size_t)req_len) != 0) {
+            close(sock);
+            return -5;
+        }
     }
 
     size_t cap = 32768;
@@ -120,6 +144,7 @@ static int http_request(const char *method, const char *url,
     size_t total = 0;
     while (total < cap - 1) {
         ssize_t n = recv(sock, raw + total, cap - 1 - total, 0);
+        if (n < 0 && errno == EINTR) continue;
         if (n <= 0) break;
         total += (size_t)n;
     }

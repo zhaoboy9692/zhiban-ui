@@ -117,19 +117,60 @@ static int g_session_seq = 0;
 
 static pid_t g_pcm_pid = -1;
 static int g_pcm_fd = -1;
-static int g_http_sock = -1;
 
-static FmRingBuf g_ring = {
-    NULL, RING_CAP, 0, 0, 0, 0,
-    PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER, PTHREAD_COND_INITIALIZER
-};
+typedef struct {
+    int seq;
+    char url[256];
+    char name[48];
+    volatile int stop;
+    int http_sock; /* 仅由 fm_reader_thread 唯一负责 close()，外部只调 shutdown() */
+    pthread_mutex_t sock_mu;
+    FmRingBuf ring;
+    uint8_t *ring_mem;
+    pthread_mutex_t ref_mu;
+    int refcnt;
+} FmSession;
+
+static FmSession *g_cur_sess = NULL;
+
+static void fm_session_unref(FmSession *s) {
+    if (!s) return;
+    pthread_mutex_lock(&s->ref_mu);
+    int left = --s->refcnt;
+    pthread_mutex_unlock(&s->ref_mu);
+    if (left == 0) {
+        pthread_cond_destroy(&s->ring.not_empty);
+        pthread_cond_destroy(&s->ring.not_full);
+        pthread_mutex_destroy(&s->ring.mu);
+        pthread_mutex_destroy(&s->sock_mu);
+        pthread_mutex_destroy(&s->ref_mu);
+        free(s->ring_mem);
+        free(s);
+    }
+}
+
+static void fm_session_abort(FmSession *s) {
+    if (!s) return;
+    s->stop = 1;
+    pthread_mutex_lock(&s->ring.mu);
+    s->ring.eof = 1;
+    pthread_cond_broadcast(&s->ring.not_empty);
+    pthread_cond_broadcast(&s->ring.not_full);
+    pthread_mutex_unlock(&s->ring.mu);
+
+    pthread_mutex_lock(&s->sock_mu);
+    if (s->http_sock >= 0) {
+        shutdown(s->http_sock, SHUT_RDWR);
+    }
+    pthread_mutex_unlock(&s->sock_mu);
+}
 
 static char g_status_line[128] = "点击「播放」收听在线电台";
 static char g_sub_info[128] = "HTTP/1.1 分块直连 · 多节点自动容灾重连";
 static int g_stream_ok = 0;
-static int g_rx_kbps = 0;
+static volatile int g_rx_kbps = 0;
 static int g_eq_bars[12] = {10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10};
-static int g_audio_level = 0;
+static volatile int g_audio_level = 0;
 static uint64_t g_last_eq_ms = 0;
 
 static uint64_t fm_now_ms(void) {
@@ -179,7 +220,7 @@ static void load_stations(void) {
         {"城市广播 台南知音",    "高速精选·华语音乐", "http://fm971.cityfm.tw:8080/971.mp3"},
         {"金声广播电台",         "高速精选·综合流行", "http://60.249.186.105:9000/;"},
         {"嘉义之音 FM91.3",      "高速精选·乡音老歌", "http://test.taiwan-radio.tw:8000/CY.FM91.3"},
-        /* ===== 戏曲 · 评书 · 银发金曲（长辈模式直达） ===== */
+        /* ===== 戏曲 · 评书 · 经典怀旧 ===== */
         {"南方之音 国粤金曲",    "戏曲·评书·怀旧老歌", "http://43.254.16.40:8000/KS.FM89.3"},
         {"AsiaFM 经典怀旧台",    "戏曲·评书·老歌金曲", "http://goldfm.cn:8000/goldfm"},
         {"上海戏剧曲艺 FM97.2",   "戏曲·评书·越剧沪剧", "http://lhttp.qtfm.cn/live/269/64k.mp3"},
@@ -193,7 +234,6 @@ static void load_stations(void) {
         {"广州经济交通 FM106.1",  "戏曲·评书·民生资讯", "http://lhttp.qtfm.cn/live/4955/64k.mp3"},
         {"北京新闻广播 FM100.6",  "戏曲·评书·早晚新闻", "http://lhttp-hw.qtfm.cn/live/339/64k.mp3"},
         {"上海新闻广播 FM93.4",   "戏曲·评书·民生新闻", "http://lhttp-hw.qtfm.cn/live/270/64k.mp3"},
-        {"南方之音 国粤金曲",    "戏曲·评书·怀旧老歌", "http://43.254.16.40:8000/KS.FM89.3"},
         /* ===== 华北 ===== */
         {"北京新闻广播 FM100.6",  "华北·新闻",  "http://lhttp.qingting.fm/live/339/64k.mp3"},
         {"北京交通广播 FM103.9",  "华北·交通",  "http://lhttp.qingting.fm/live/336/64k.mp3"},
@@ -284,25 +324,38 @@ static void load_stations(void) {
 void fm_reload(void) {
     if (g_playing) return;
     load_stations();
-    if (g_selected >= g_station_count) g_selected = 0;
+    if (g_selected >= g_view_count) g_selected = 0;
 }
 
-void fm_enter_elder_opera(void) {
-    g_region = 2; /* 戏曲·评书 */
-    g_selected = 0;
-    rebuild_view();
+static void *fm_vol_worker(void *arg) {
+    int target = (int)(intptr_t)arg;
+    pid_t pid = fork();
+    if (pid == 0) {
+        int dn = open("/dev/null", O_WRONLY);
+        if (dn >= 0) { dup2(dn, STDOUT_FILENO); dup2(dn, STDERR_FILENO); close(dn); }
+        char vs[16];
+        snprintf(vs, sizeof(vs), "%d", target);
+        execl("/var/upgrade/mp_cli", "mp_cli", "vol", vs, (char *)NULL);
+        _exit(127);
+    }
+    if (pid > 0) waitpid(pid, NULL, 0);
+    return NULL;
 }
 
 static int query_or_set_vol(int set_new, int target_vol) {
-    char cmd[64];
     if (set_new) {
         if (target_vol < 0) target_vol = 0;
         if (target_vol > 40) target_vol = 40;
-        snprintf(cmd, sizeof(cmd), "/var/upgrade/mp_cli vol %d", target_vol);
-    } else {
-        snprintf(cmd, sizeof(cmd), "/var/upgrade/mp_cli vol");
+        g_sys_vol = target_vol;
+        pthread_t th;
+        pthread_attr_t attr;
+        pthread_attr_init(&attr);
+        pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+        pthread_create(&th, &attr, fm_vol_worker, (void *)(intptr_t)target_vol);
+        pthread_attr_destroy(&attr);
+        return g_sys_vol;
     }
-    FILE *fp = popen(cmd, "r");
+    FILE *fp = popen("/var/upgrade/mp_cli vol", "r");
     if (!fp) return g_sys_vol;
     char buf[64] = {0};
     if (fgets(buf, sizeof(buf), fp)) {
@@ -316,106 +369,100 @@ static int query_or_set_vol(int set_new, int target_vol) {
     return g_sys_vol;
 }
 
-static void ring_reset(uint8_t *backing, size_t cap) {
-    pthread_mutex_lock(&g_ring.mu);
-    g_ring.buf = backing;
-    g_ring.cap = cap;
-    g_ring.head = 0;
-    g_ring.tail = 0;
-    g_ring.used = 0;
-    g_ring.eof = 0;
-    pthread_mutex_unlock(&g_ring.mu);
-}
-
-static void ring_push(const uint8_t *data, size_t len) {
+static void ring_push(FmSession *s, const uint8_t *data, size_t len) {
+    FmRingBuf *rb = &s->ring;
     size_t off = 0;
-    pthread_mutex_lock(&g_ring.mu);
-    while (off < len && !g_stop_req) {
-        while (g_ring.used == g_ring.cap && !g_stop_req) {
-            pthread_cond_wait(&g_ring.not_full, &g_ring.mu);
+    pthread_mutex_lock(&rb->mu);
+    while (off < len && !s->stop) {
+        while (rb->used == rb->cap && !s->stop) {
+            pthread_cond_wait(&rb->not_full, &rb->mu);
         }
-        if (g_stop_req) break;
-        size_t avail = g_ring.cap - g_ring.used;
+        if (s->stop) break;
+        size_t avail = rb->cap - rb->used;
         size_t take = len - off;
         if (take > avail) take = avail;
-        size_t first = g_ring.cap - g_ring.tail;
+        size_t first = rb->cap - rb->tail;
         if (first > take) first = take;
-        memcpy(g_ring.buf + g_ring.tail, data + off, first);
+        memcpy(rb->buf + rb->tail, data + off, first);
         if (take > first) {
-            memcpy(g_ring.buf, data + off + first, take - first);
+            memcpy(rb->buf, data + off + first, take - first);
         }
-        g_ring.tail = (g_ring.tail + take) % g_ring.cap;
-        g_ring.used += take;
+        rb->tail = (rb->tail + take) % rb->cap;
+        rb->used += take;
         off += take;
-        pthread_cond_signal(&g_ring.not_empty);
+        pthread_cond_signal(&rb->not_empty);
     }
-    pthread_mutex_unlock(&g_ring.mu);
+    pthread_mutex_unlock(&rb->mu);
 }
 
-static size_t ring_pop(uint8_t *out, size_t max_len, int wait_min_bytes, int *is_eof, size_t *rem_after) {
-    pthread_mutex_lock(&g_ring.mu);
-    while (g_ring.used < (size_t)wait_min_bytes && !g_ring.eof && !g_stop_req) {
-        if (g_ring.used > 0 && wait_min_bytes <= 1) break;
-        pthread_cond_wait(&g_ring.not_empty, &g_ring.mu);
+static size_t ring_pop(FmSession *s, uint8_t *out, size_t max_len, int wait_min_bytes, int *is_eof, size_t *rem_after) {
+    FmRingBuf *rb = &s->ring;
+    pthread_mutex_lock(&rb->mu);
+    while (rb->used < (size_t)wait_min_bytes && !rb->eof && !s->stop) {
+        if (rb->used > 0 && wait_min_bytes <= 1) break;
+        pthread_cond_wait(&rb->not_empty, &rb->mu);
     }
-    if (g_stop_req) {
+    if (s->stop) {
         if (is_eof) *is_eof = 1;
-        if (rem_after) *rem_after = g_ring.used;
-        pthread_mutex_unlock(&g_ring.mu);
+        if (rem_after) *rem_after = rb->used;
+        pthread_mutex_unlock(&rb->mu);
         return 0;
     }
-    size_t take = g_ring.used;
+    size_t take = rb->used;
     if (take > max_len) take = max_len;
     if (take > 0) {
-        size_t first = g_ring.cap - g_ring.head;
+        size_t first = rb->cap - rb->head;
         if (first > take) first = take;
-        memcpy(out, g_ring.buf + g_ring.head, first);
+        memcpy(out, rb->buf + rb->head, first);
         if (take > first) {
-            memcpy(out + first, g_ring.buf, take - first);
+            memcpy(out + first, rb->buf, take - first);
         }
-        g_ring.head = (g_ring.head + take) % g_ring.cap;
-        g_ring.used -= take;
-        pthread_cond_signal(&g_ring.not_full);
+        rb->head = (rb->head + take) % rb->cap;
+        rb->used -= take;
+        pthread_cond_signal(&rb->not_full);
     }
-    if (is_eof) *is_eof = g_ring.eof && (g_ring.used == 0);
-    if (rem_after) *rem_after = g_ring.used;
-    pthread_mutex_unlock(&g_ring.mu);
+    if (is_eof) *is_eof = rb->eof && (rb->used == 0);
+    if (rem_after) *rem_after = rb->used;
+    pthread_mutex_unlock(&rb->mu);
     return take;
 }
 
-static size_t ring_try_pop(uint8_t *out, size_t max_len, int *is_eof, size_t *rem_after) {
-    pthread_mutex_lock(&g_ring.mu);
-    size_t take = g_ring.used;
+static size_t ring_try_pop(FmSession *s, uint8_t *out, size_t max_len, int *is_eof, size_t *rem_after) {
+    FmRingBuf *rb = &s->ring;
+    pthread_mutex_lock(&rb->mu);
+    size_t take = rb->used;
     if (take > max_len) take = max_len;
     if (take > 0) {
-        size_t first = g_ring.cap - g_ring.head;
+        size_t first = rb->cap - rb->head;
         if (first > take) first = take;
-        memcpy(out, g_ring.buf + g_ring.head, first);
-        if (take > first) memcpy(out + first, g_ring.buf, take - first);
-        g_ring.head = (g_ring.head + take) % g_ring.cap;
-        g_ring.used -= take;
-        pthread_cond_signal(&g_ring.not_full);
+        memcpy(out, rb->buf + rb->head, first);
+        if (take > first) memcpy(out + first, rb->buf, take - first);
+        rb->head = (rb->head + take) % rb->cap;
+        rb->used -= take;
+        pthread_cond_signal(&rb->not_full);
     }
-    if (is_eof) *is_eof = g_ring.eof && (g_ring.used == 0);
-    if (rem_after) *rem_after = g_ring.used;
-    pthread_mutex_unlock(&g_ring.mu);
+    if (is_eof) *is_eof = rb->eof && (rb->used == 0);
+    if (rem_after) *rem_after = rb->used;
+    pthread_mutex_unlock(&rb->mu);
     return take;
 }
 
-static size_t ring_used_now(int *eof_out) {
-    pthread_mutex_lock(&g_ring.mu);
-    size_t u = g_ring.used;
-    if (eof_out) *eof_out = g_ring.eof;
-    pthread_mutex_unlock(&g_ring.mu);
+static size_t ring_used_now(FmSession *s, int *eof_out) {
+    FmRingBuf *rb = &s->ring;
+    pthread_mutex_lock(&rb->mu);
+    size_t u = rb->used;
+    if (eof_out) *eof_out = rb->eof;
+    pthread_mutex_unlock(&rb->mu);
     return u;
 }
 
-static void ring_mark_eof(void) {
-    pthread_mutex_lock(&g_ring.mu);
-    g_ring.eof = 1;
-    pthread_cond_broadcast(&g_ring.not_empty);
-    pthread_cond_broadcast(&g_ring.not_full);
-    pthread_mutex_unlock(&g_ring.mu);
+static void ring_mark_eof(FmSession *s) {
+    FmRingBuf *rb = &s->ring;
+    pthread_mutex_lock(&rb->mu);
+    rb->eof = 1;
+    pthread_cond_broadcast(&rb->not_empty);
+    pthread_cond_broadcast(&rb->not_full);
+    pthread_mutex_unlock(&rb->mu);
 }
 
 static int parse_http_url(const char *url, char *host, size_t hlen,
@@ -457,13 +504,13 @@ static void chunker_init(FmChunker *c, int is_chunked) {
     c->is_chunked = is_chunked;
 }
 
-static int chunker_feed(FmChunker *c, const uint8_t *data, size_t len) {
+static int chunker_feed(FmSession *s, FmChunker *c, const uint8_t *data, size_t len) {
     if (!c->is_chunked) {
-        if (len > 0) ring_push(data, len);
+        if (len > 0) ring_push(s, data, len);
         return 0;
     }
     size_t i = 0;
-    while (i < len && !g_stop_req) {
+    while (i < len && !s->stop) {
         if (c->state == 0) {
             uint8_t b = data[i++];
             if (b == '\n') {
@@ -481,7 +528,7 @@ static int chunker_feed(FmChunker *c, const uint8_t *data, size_t len) {
         } else if (c->state == 1) {
             size_t take = len - i;
             if (take > c->rem) take = c->rem;
-            if (take > 0) ring_push(data + i, take);
+            if (take > 0) ring_push(s, data + i, take);
             i += take;
             c->rem -= take;
             if (c->rem == 0) c->state = 2;
@@ -530,19 +577,19 @@ static void build_mirror_url(const char *orig, int attempt, char *out, size_t ca
     }
 }
 
-static int connect_http_stream(const char *start_url, uint8_t *initial_buf, int initial_cap,
-                               int *initial_len, int *out_chunked, int seq, int silent_err) {
+static int connect_http_stream(FmSession *s, const char *start_url, uint8_t *initial_buf, int initial_cap,
+                               int *initial_len, int *out_chunked, int silent_err) {
     char cur_url[512];
     snprintf(cur_url, sizeof(cur_url), "%s", start_url);
     if (out_chunked) *out_chunked = 0;
 
     for (int hop = 0; hop < 5; hop++) {
-        if (g_stop_req) return -1;
+        if (s->stop) return -1;
         char host[128], port[16], path[384];
         if (parse_http_url(cur_url, host, sizeof(host), port, sizeof(port), path, sizeof(path)) != 0) {
             if (!silent_err) {
                 pthread_mutex_lock(&g_fm_lock);
-                if (seq == g_session_seq) snprintf(g_status_line, sizeof(g_status_line), "仅支持 HTTP / file:// MP3");
+                if (s->seq == g_session_seq) snprintf(g_status_line, sizeof(g_status_line), "仅支持 HTTP / file:// MP3");
                 pthread_mutex_unlock(&g_fm_lock);
             }
             return -1;
@@ -553,13 +600,14 @@ static int connect_http_stream(const char *start_url, uint8_t *initial_buf, int 
         hints.ai_family = AF_INET;
         hints.ai_socktype = SOCK_STREAM;
         if (getaddrinfo(host, port, &hints, &res) != 0 || !res) {
-            if (!silent_err) {
+            if (!silent_err && !s->stop) {
                 pthread_mutex_lock(&g_fm_lock);
-                if (seq == g_session_seq) snprintf(g_status_line, sizeof(g_status_line), "DNS 解析失败: %s", host);
+                if (s->seq == g_session_seq) snprintf(g_status_line, sizeof(g_status_line), "DNS 解析失败: %s", host);
                 pthread_mutex_unlock(&g_fm_lock);
             }
             return -1;
         }
+        if (s->stop) { freeaddrinfo(res); return -1; }
 
         int sock = socket(res->ai_family, res->ai_socktype, res->ai_protocol);
         if (sock < 0) {
@@ -579,7 +627,7 @@ static int connect_http_stream(const char *start_url, uint8_t *initial_buf, int 
         fcntl(sock, F_SETFL, flags | O_NONBLOCK);
         int rc = connect(sock, res->ai_addr, res->ai_addrlen);
         if (rc < 0 && errno == EINPROGRESS) {
-            for (int w = 0; w < 22 && !g_stop_req; w++) {
+            for (int w = 0; w < 22 && !s->stop; w++) {
                 struct pollfd pfd = {sock, POLLOUT, 0};
                 int pr = poll(&pfd, 1, 200);
                 if (pr > 0) {
@@ -594,11 +642,11 @@ static int connect_http_stream(const char *start_url, uint8_t *initial_buf, int 
         }
         freeaddrinfo(res);
 
-        if (rc != 0 || g_stop_req) {
+        if (rc != 0 || s->stop) {
             close(sock);
-            if (!silent_err) {
+            if (!silent_err && !s->stop) {
                 pthread_mutex_lock(&g_fm_lock);
-                if (seq == g_session_seq && !g_stop_req) {
+                if (s->seq == g_session_seq) {
                     snprintf(g_status_line, sizeof(g_status_line), "无法连接服务器 %s", host);
                 }
                 pthread_mutex_unlock(&g_fm_lock);
@@ -621,7 +669,7 @@ static int connect_http_stream(const char *start_url, uint8_t *initial_buf, int 
         char hdr[2048];
         int hlen = 0;
         char *body_start = NULL;
-        while (hlen < (int)sizeof(hdr) - 1 && !g_stop_req) {
+        while (hlen < (int)sizeof(hdr) - 1 && !s->stop) {
             ssize_t n = recv(sock, hdr + hlen, (size_t)(sizeof(hdr) - 1 - hlen), 0);
             if (n < 0 && errno == EINTR) continue;
             if (n <= 0) break;
@@ -634,11 +682,11 @@ static int connect_http_stream(const char *start_url, uint8_t *initial_buf, int 
             }
         }
 
-        if (!body_start) {
+        if (!body_start || s->stop) {
             close(sock);
-            if (!silent_err) {
+            if (!silent_err && !s->stop) {
                 pthread_mutex_lock(&g_fm_lock);
-                if (seq == g_session_seq && !g_stop_req) {
+                if (s->seq == g_session_seq) {
                     snprintf(g_status_line, sizeof(g_status_line), "服务器无有效响应");
                 }
                 pthread_mutex_unlock(&g_fm_lock);
@@ -673,9 +721,9 @@ static int connect_http_stream(const char *start_url, uint8_t *initial_buf, int 
 
         if (status_code != 200) {
             close(sock);
-            if (!silent_err) {
+            if (!silent_err && !s->stop) {
                 pthread_mutex_lock(&g_fm_lock);
-                if (seq == g_session_seq) {
+                if (s->seq == g_session_seq) {
                     snprintf(g_status_line, sizeof(g_status_line), "电台 HTTP 错误: %d", status_code);
                 }
                 pthread_mutex_unlock(&g_fm_lock);
@@ -731,11 +779,22 @@ static int spawn_pcm_sink(int sample_rate) {
     }
 
     close(pipefd[0]);
+    {
+        int fl = fcntl(pipefd[1], F_GETFL, 0);
+        if (fl >= 0) fcntl(pipefd[1], F_SETFL, fl | O_NONBLOCK);
+    }
     pthread_mutex_lock(&g_fm_lock);
     g_pcm_pid = pid;
     g_pcm_fd = pipefd[1];
     pthread_mutex_unlock(&g_fm_lock);
     return 0;
+}
+
+static void signal_pcm_sink(void) {
+    pthread_mutex_lock(&g_fm_lock);
+    pid_t pid = g_pcm_pid;
+    pthread_mutex_unlock(&g_fm_lock);
+    if (pid > 0) kill(pid, SIGTERM);
 }
 
 static void close_pcm_sink(void) {
@@ -751,17 +810,17 @@ static void close_pcm_sink(void) {
     if (fd >= 0) close(fd);
     if (pid > 0) {
         kill(pid, SIGTERM);
-        for (int i = 0; i < 15; i++) {
+        for (int i = 0; i < 6; i++) {
             int st = 0;
             if (waitpid(pid, &st, WNOHANG) > 0) return;
-            usleep(100000);
+            usleep(50000);
         }
         kill(pid, SIGKILL);
         waitpid(pid, NULL, 0);
     }
 }
 
-static int write_all_pcm(const int16_t *pcm, int samples) {
+static int write_all_pcm(FmSession *s, const int16_t *pcm, int samples) {
     pthread_mutex_lock(&g_fm_lock);
     int fd = g_pcm_fd;
     pthread_mutex_unlock(&g_fm_lock);
@@ -769,10 +828,18 @@ static int write_all_pcm(const int16_t *pcm, int samples) {
 
     const uint8_t *p = (const uint8_t *)pcm;
     int rem = samples * 2;
-    while (rem > 0 && !g_stop_req) {
+    while (rem > 0 && !s->stop && !g_stop_req) {
+        struct pollfd pfd = {fd, POLLOUT, 0};
+        int pr = poll(&pfd, 1, 60);
+        if (pr == 0) continue;
+        if (pr < 0) {
+            if (errno == EINTR) continue;
+            return -1;
+        }
+        if (pfd.revents & (POLLERR | POLLHUP | POLLNVAL)) return -1;
         ssize_t n = write(fd, p, (size_t)rem);
         if (n < 0) {
-            if (errno == EINTR) continue;
+            if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK) continue;
             return -1;
         }
         p += n;
@@ -781,49 +848,45 @@ static int write_all_pcm(const int16_t *pcm, int samples) {
     return rem == 0 ? 0 : -1;
 }
 
-typedef struct {
-    int seq;
-    char url[256];
-    char name[48];
-} StreamArg;
-
 static void *fm_reader_thread(void *arg) {
-    StreamArg *sa = (StreamArg *)arg;
-    int is_file = (strncmp(sa->url, "file://", 7) == 0);
+    FmSession *s = (FmSession *)arg;
+    int is_file = (strncmp(s->url, "file://", 7) == 0);
     uint8_t io_buf[4096];
 
     if (is_file) {
-        FILE *fp = fopen(sa->url + 7, "rb");
+        FILE *fp = fopen(s->url + 7, "rb");
         if (!fp) {
             pthread_mutex_lock(&g_fm_lock);
-            if (sa->seq == g_session_seq) snprintf(g_status_line, sizeof(g_status_line), "无法打开本地音频");
+            if (s->seq == g_session_seq) snprintf(g_status_line, sizeof(g_status_line), "无法打开本地音频");
             pthread_mutex_unlock(&g_fm_lock);
-            ring_mark_eof();
+            ring_mark_eof(s);
+            fm_session_unref(s);
             return NULL;
         }
         g_rx_kbps = 64;
-        while (!g_stop_req) {
+        while (!s->stop) {
             size_t n = fread(io_buf, 1, sizeof(io_buf), fp);
             if (n > 0) {
-                ring_push(io_buf, n);
+                ring_push(s, io_buf, n);
             } else {
                 fseek(fp, 0, SEEK_SET);
                 usleep(40000);
             }
         }
         fclose(fp);
-        ring_mark_eof();
+        ring_mark_eof(s);
+        fm_session_unref(s);
         return NULL;
     }
 
     int attempt = 0;
     int fails = 0;
-    while (!g_stop_req && fails < FM_RECONNECT_MAX) {
+    while (!s->stop && fails < FM_RECONNECT_MAX) {
         char try_url[320];
-        build_mirror_url(sa->url, attempt++, try_url, sizeof(try_url));
+        build_mirror_url(s->url, attempt++, try_url, sizeof(try_url));
         if (fails > 0) {
             pthread_mutex_lock(&g_fm_lock);
-            if (sa->seq == g_session_seq) {
+            if (s->seq == g_session_seq) {
                 snprintf(g_status_line, sizeof(g_status_line),
                          "网络波动，自动重连节点 (%d/%d)...", fails, FM_RECONNECT_MAX);
             }
@@ -831,22 +894,22 @@ static void *fm_reader_thread(void *arg) {
         }
 
         int init_len = 0, is_chunked = 0;
-        int sock = connect_http_stream(try_url, io_buf, sizeof(io_buf), &init_len,
-                                       &is_chunked, sa->seq, (fails + 1 < FM_RECONNECT_MAX));
+        int sock = connect_http_stream(s, try_url, io_buf, sizeof(io_buf), &init_len,
+                                       &is_chunked, (fails + 1 < FM_RECONNECT_MAX));
         if (sock < 0) {
             fails++;
-            for (int w = 0; w < 10 && !g_stop_req; w++) usleep(60000);
+            for (int w = 0; w < 10 && !s->stop; w++) usleep(60000);
             continue;
         }
 
-        pthread_mutex_lock(&g_fm_lock);
-        if (g_stop_req) {
+        pthread_mutex_lock(&s->sock_mu);
+        if (s->stop) {
+            pthread_mutex_unlock(&s->sock_mu);
             close(sock);
-            pthread_mutex_unlock(&g_fm_lock);
             break;
         }
-        g_http_sock = sock;
-        pthread_mutex_unlock(&g_fm_lock);
+        s->http_sock = sock;
+        pthread_mutex_unlock(&s->sock_mu);
 
         FmChunker ck;
         chunker_init(&ck, is_chunked);
@@ -857,10 +920,10 @@ static void *fm_reader_thread(void *arg) {
         if (init_len > 0) {
             win_bytes += (size_t)init_len;
             conn_bytes += (size_t)init_len;
-            done_stream = chunker_feed(&ck, io_buf, (size_t)init_len);
+            done_stream = chunker_feed(s, &ck, io_buf, (size_t)init_len);
         }
 
-        while (!g_stop_req && !done_stream) {
+        while (!s->stop && !done_stream) {
             ssize_t r = recv(sock, io_buf, sizeof(io_buf), 0);
             if (r > 0) {
                 win_bytes += (size_t)r;
@@ -868,11 +931,13 @@ static void *fm_reader_thread(void *arg) {
                 if (conn_bytes >= 16384 && fails > 0) fails = 0;
                 uint64_t now = fm_now_ms();
                 if (now - win_start >= 1000) {
-                    g_rx_kbps = (int)((win_bytes * 1000ULL) / ((now - win_start) * 1024ULL));
+                    if (s->seq == g_session_seq) {
+                        g_rx_kbps = (int)((win_bytes * 1000ULL) / ((now - win_start) * 1024ULL));
+                    }
                     win_start = now;
                     win_bytes = 0;
                 }
-                done_stream = chunker_feed(&ck, io_buf, (size_t)r);
+                done_stream = chunker_feed(s, &ck, io_buf, (size_t)r);
             } else if (r < 0 && errno == EINTR) {
                 continue;
             } else {
@@ -880,58 +945,67 @@ static void *fm_reader_thread(void *arg) {
             }
         }
 
-        pthread_mutex_lock(&g_fm_lock);
-        if (g_http_sock == sock) {
-            close(g_http_sock);
-            g_http_sock = -1;
-        } else {
-            close(sock);
-        }
-        pthread_mutex_unlock(&g_fm_lock);
+        /* fm_reader_thread 是 sock 的唯一关闭者：先清指针再单次 close(sock) */
+        pthread_mutex_lock(&s->sock_mu);
+        if (s->http_sock == sock) s->http_sock = -1;
+        pthread_mutex_unlock(&s->sock_mu);
+        close(sock);
 
-        if (g_stop_req) break;
+        if (s->stop) break;
         if (conn_bytes < 16384) fails++;
-        for (int w = 0; w < 6 && !g_stop_req; w++) usleep(60000);
+        for (int w = 0; w < 6 && !s->stop; w++) usleep(60000);
     }
 
-    ring_mark_eof();
+    ring_mark_eof(s);
+    fm_session_unref(s);
     return NULL;
 }
 
 static void *fm_decode_thread(void *arg) {
-    StreamArg *sa = (StreamArg *)arg;
-    int is_file = (strncmp(sa->url, "file://", 7) == 0);
+    FmSession *s = (FmSession *)arg;
+    int is_file = (strncmp(s->url, "file://", 7) == 0);
 
-    uint8_t *ring_mem = (uint8_t *)malloc(RING_CAP);
     uint8_t *dec_buf = (uint8_t *)malloc(DEC_BUF_CAP);
     int16_t *pcm = (int16_t *)malloc(MINIMP3_MAX_SAMPLES_PER_FRAME * sizeof(int16_t));
-    if (!ring_mem || !dec_buf || !pcm) {
-        free(ring_mem); free(dec_buf); free(pcm); free(sa);
+    if (!dec_buf || !pcm) {
+        free(dec_buf); free(pcm);
+        fm_session_abort(s);
+        fm_session_unref(s);
         g_playing = 0;
         return NULL;
     }
 
     g_rx_kbps = 0;
-    ring_reset(ring_mem, RING_CAP);
+
+    /* 启动分离的 reader 线程，避免切台/停播时主线程阻塞在同步 DNS getaddrinfo 上 */
+    pthread_mutex_lock(&s->ref_mu);
+    s->refcnt++;
+    pthread_mutex_unlock(&s->ref_mu);
 
     pthread_t reader_th;
-    int reader_valid = (pthread_create(&reader_th, NULL, fm_reader_thread, sa) == 0);
-    if (!reader_valid) {
-        free(ring_mem); free(dec_buf); free(pcm); free(sa);
+    pthread_attr_t rattr;
+    pthread_attr_init(&rattr);
+    pthread_attr_setdetachstate(&rattr, PTHREAD_CREATE_DETACHED);
+    int reader_ok = (pthread_create(&reader_th, &rattr, fm_reader_thread, s) == 0);
+    pthread_attr_destroy(&rattr);
+    if (!reader_ok) {
+        fm_session_unref(s); /* 归还给 reader 的那份引用 */
+        free(dec_buf); free(pcm);
+        fm_session_unref(s);
         g_playing = 0;
         return NULL;
     }
 
-    /* Pre-buffer 32KB (~2-4 seconds) before opening audio_service */
+    /* Pre-buffer 16KB before opening audio_service */
     size_t target_prebuf = is_file ? 2048 : PREBUF_BYTES;
-    while (!g_stop_req) {
+    while (!s->stop && !g_stop_req) {
         int eof = 0;
-        size_t u = ring_used_now(&eof);
+        size_t u = ring_used_now(s, &eof);
         if (u >= target_prebuf || eof) break;
         int pct = (int)((u * 100) / target_prebuf);
         if (pct > 99) pct = 99;
         pthread_mutex_lock(&g_fm_lock);
-        if (sa->seq == g_session_seq) {
+        if (s->seq == g_session_seq) {
             snprintf(g_status_line, sizeof(g_status_line), "正在预缓冲 %d%% (%u/%u KB)",
                      pct, (unsigned)(u / 1024), (unsigned)(target_prebuf / 1024));
         }
@@ -950,27 +1024,27 @@ static void *fm_decode_thread(void *arg) {
     size_t ring_left = 0;
     int last_sec = -1;
 
-    while (!g_stop_req) {
+    while (!s->stop && !g_stop_req) {
         if (valid < DEC_BUF_CAP / 2) {
             int eof = 0;
-            size_t got = ring_try_pop(dec_buf + valid, (size_t)(DEC_BUF_CAP - valid), &eof, &ring_left);
+            size_t got = ring_try_pop(s, dec_buf + valid, (size_t)(DEC_BUF_CAP - valid), &eof, &ring_left);
             valid += (int)got;
 
             if (valid < 2048) {
                 if (!is_file && sink_started && !eof && ring_left < LOW_WATER_BYTES) {
                     pthread_mutex_lock(&g_fm_lock);
-                    if (sa->seq == g_session_seq) {
+                    if (s->seq == g_session_seq) {
                         g_stream_ok = 0;
                         g_audio_level = 0;
                         snprintf(g_status_line, sizeof(g_status_line), "网络波动，正在补缓冲...");
                     }
                     pthread_mutex_unlock(&g_fm_lock);
-                    for (int w = 0; w < 120 && !g_stop_req; w++) {
+                    for (int w = 0; w < 120 && !s->stop && !g_stop_req; w++) {
                         int e2 = 0;
-                        size_t u2 = ring_used_now(&e2);
+                        size_t u2 = ring_used_now(s, &e2);
                         if (u2 >= REBUF_BYTES || e2) break;
                         pthread_mutex_lock(&g_fm_lock);
-                        if (sa->seq == g_session_seq) {
+                        if (s->seq == g_session_seq) {
                             snprintf(g_status_line, sizeof(g_status_line),
                                      "网络缓冲中 %u/%u KB...", (unsigned)(u2 / 1024),
                                      (unsigned)(REBUF_BYTES / 1024));
@@ -981,13 +1055,13 @@ static void *fm_decode_thread(void *arg) {
                 }
                 if (valid == 0 && eof) break;
                 if (!eof && valid < 2048) {
-                    size_t got2 = ring_pop(dec_buf + valid, (size_t)(DEC_BUF_CAP - valid), 1, &eof, &ring_left);
+                    size_t got2 = ring_pop(s, dec_buf + valid, (size_t)(DEC_BUF_CAP - valid), 1, &eof, &ring_left);
                     valid += (int)got2;
                     if (valid == 0 && eof) break;
                 }
                 if (sink_started && valid >= 2048) {
                     pthread_mutex_lock(&g_fm_lock);
-                    if (sa->seq == g_session_seq && sink_hz > 0 && !g_stream_ok) {
+                    if (s->seq == g_session_seq && sink_hz > 0 && !g_stream_ok) {
                         g_stream_ok = 1;
                         snprintf(g_status_line, sizeof(g_status_line), "正在流畅播放 · %dHz", sink_hz);
                     }
@@ -1004,7 +1078,7 @@ static void *fm_decode_thread(void *arg) {
             if (valid > 0) memmove(dec_buf, dec_buf + info.frame_bytes, (size_t)valid);
         } else {
             int eof = 0;
-            size_t got = ring_pop(dec_buf + valid, (size_t)(DEC_BUF_CAP - valid), 1, &eof, &ring_left);
+            size_t got = ring_pop(s, dec_buf + valid, (size_t)(DEC_BUF_CAP - valid), 1, &eof, &ring_left);
             valid += (int)got;
             if (got == 0 && valid >= DEC_BUF_CAP) {
                 memmove(dec_buf, dec_buf + 2048, (size_t)(valid - 2048));
@@ -1025,14 +1099,14 @@ static void *fm_decode_thread(void *arg) {
                 if (++hz_confirm < 2) continue;
                 if (spawn_pcm_sink(info.hz) != 0) {
                     pthread_mutex_lock(&g_fm_lock);
-                    if (sa->seq == g_session_seq) snprintf(g_status_line, sizeof(g_status_line), "音频服务打开失败");
+                    if (s->seq == g_session_seq) snprintf(g_status_line, sizeof(g_status_line), "音频服务打开失败");
                     pthread_mutex_unlock(&g_fm_lock);
                     break;
                 }
                 sink_started = 1;
                 sink_hz = info.hz;
                 pthread_mutex_lock(&g_fm_lock);
-                if (sa->seq == g_session_seq) {
+                if (s->seq == g_session_seq) {
                     g_stream_ok = 1;
                     snprintf(g_status_line, sizeof(g_status_line), "正在流畅播放 · %dHz %dkbps",
                              info.hz, info.bitrate_kbps);
@@ -1054,10 +1128,11 @@ static void *fm_decode_thread(void *arg) {
                 int v = pcm[i] < 0 ? -pcm[i] : pcm[i];
                 if (v > peak) peak = v;
             }
-            g_audio_level = (peak * 100) / 20000;
-            if (g_audio_level > 95) g_audio_level = 95;
+            int lvl = (peak * 100) / 20000;
+            if (lvl > 95) lvl = 95;
+            g_audio_level = lvl;
 
-            if (write_all_pcm(pcm, samples) != 0) break;
+            if (write_all_pcm(s, pcm, samples) != 0) break;
 
             total_samples += (uint64_t)samples;
             if (sink_hz > 0) {
@@ -1065,9 +1140,9 @@ static void *fm_decode_thread(void *arg) {
                 if (sec != last_sec) {
                     last_sec = sec;
                     int e2 = 0;
-                    size_t kb = ring_used_now(&e2) / 1024;
+                    size_t kb = ring_used_now(s, &e2) / 1024;
                     pthread_mutex_lock(&g_fm_lock);
-                    if (sa->seq == g_session_seq) {
+                    if (s->seq == g_session_seq) {
                         snprintf(g_sub_info, sizeof(g_sub_info),
                                  "网速 %d KB/s · 缓冲 %u KB · %02d:%02d",
                                  g_rx_kbps, (unsigned)kb, sec / 60, sec % 60);
@@ -1078,26 +1153,13 @@ static void *fm_decode_thread(void *arg) {
         }
     }
 
-    g_stop_req = 1;
-    pthread_mutex_lock(&g_ring.mu);
-    pthread_cond_broadcast(&g_ring.not_empty);
-    pthread_cond_broadcast(&g_ring.not_full);
-    pthread_mutex_unlock(&g_ring.mu);
-
-    pthread_mutex_lock(&g_fm_lock);
-    if (g_http_sock >= 0) {
-        shutdown(g_http_sock, SHUT_RDWR);
-        close(g_http_sock);
-        g_http_sock = -1;
-    }
-    pthread_mutex_unlock(&g_fm_lock);
-
-    pthread_join(reader_th, NULL);
+    /* 通知 reader 结束（仅 shutdown socket，不 close，也不 join 等 DNS） */
+    fm_session_abort(s);
     close_pcm_sink();
     g_audio_level = 0;
 
     pthread_mutex_lock(&g_fm_lock);
-    if (sa->seq == g_session_seq && g_playing) {
+    if (s->seq == g_session_seq && g_playing) {
         if (!sink_started && strncmp(g_status_line, "正在预缓冲", 15) == 0) {
             snprintf(g_status_line, sizeof(g_status_line), "连接失败，请切换其它电台");
         } else if (sink_started) {
@@ -1108,34 +1170,33 @@ static void *fm_decode_thread(void *arg) {
     }
     pthread_mutex_unlock(&g_fm_lock);
 
-    free(ring_mem);
     free(dec_buf);
     free(pcm);
-    free(sa);
+    fm_session_unref(s);
     return NULL;
 }
 
 static void stop_stream(void) {
     g_stop_req = 1;
-    pthread_mutex_lock(&g_ring.mu);
-    pthread_cond_broadcast(&g_ring.not_empty);
-    pthread_cond_broadcast(&g_ring.not_full);
-    pthread_mutex_unlock(&g_ring.mu);
-
+    FmSession *old = NULL;
     pthread_mutex_lock(&g_fm_lock);
-    if (g_http_sock >= 0) {
-        shutdown(g_http_sock, SHUT_RDWR);
-        close(g_http_sock);
-        g_http_sock = -1;
-    }
+    old = g_cur_sess;
+    g_cur_sess = NULL;
     pthread_mutex_unlock(&g_fm_lock);
 
-    close_pcm_sink();
+    if (old) {
+        fm_session_abort(old);
+    }
+    /* 先发 SIGTERM 唤醒可能写管道的解码线程，等解码线程退出后再回收 pcm sink */
+    signal_pcm_sink();
 
     if (g_dec_th_valid) {
         pthread_join(g_dec_th, NULL);
         g_dec_th_valid = 0;
     }
+    close_pcm_sink();
+    if (old) fm_session_unref(old);
+
     g_playing = 0;
     g_stream_ok = 0;
     g_audio_level = 0;
@@ -1192,25 +1253,41 @@ static void start_stream_current(void) {
     stop_stream();
     sync_list_scroll_to_selected();
 
-    StreamArg *sa = (StreamArg *)malloc(sizeof(StreamArg));
-    if (!sa) return;
+    FmSession *s = (FmSession *)calloc(1, sizeof(FmSession));
+    if (!s) return;
+    s->ring_mem = (uint8_t *)malloc(RING_CAP);
+    if (!s->ring_mem) { free(s); return; }
+    s->ring.buf = s->ring_mem;
+    s->ring.cap = RING_CAP;
+    pthread_mutex_init(&s->ring.mu, NULL);
+    pthread_cond_init(&s->ring.not_empty, NULL);
+    pthread_cond_init(&s->ring.not_full, NULL);
+    pthread_mutex_init(&s->sock_mu, NULL);
+    pthread_mutex_init(&s->ref_mu, NULL);
+    s->http_sock = -1;
+    s->refcnt = 2; /* 1 for g_cur_sess, 1 for fm_decode_thread */
 
     g_stop_req = 0;
     g_playing = 1;
     pthread_mutex_lock(&g_fm_lock);
     g_session_seq++;
-    sa->seq = g_session_seq;
-    snprintf(sa->url, sizeof(sa->url), "%s", cs->url);
-    snprintf(sa->name, sizeof(sa->name), "%s", cs->name);
-    snprintf(g_status_line, sizeof(g_status_line), "正在连接 %s ...", sa->name);
+    s->seq = g_session_seq;
+    snprintf(s->url, sizeof(s->url), "%s", cs->url);
+    snprintf(s->name, sizeof(s->name), "%s", cs->name);
+    g_cur_sess = s;
+    snprintf(g_status_line, sizeof(g_status_line), "正在连接 %s ...", s->name);
     snprintf(g_sub_info, sizeof(g_sub_info), "%s", cs->genre);
     g_stream_ok = 0;
     pthread_mutex_unlock(&g_fm_lock);
 
-    if (pthread_create(&g_dec_th, NULL, fm_decode_thread, sa) == 0) {
+    if (pthread_create(&g_dec_th, NULL, fm_decode_thread, s) == 0) {
         g_dec_th_valid = 1;
     } else {
-        free(sa);
+        pthread_mutex_lock(&g_fm_lock);
+        g_cur_sess = NULL;
+        pthread_mutex_unlock(&g_fm_lock);
+        fm_session_unref(s);
+        fm_session_unref(s);
         g_playing = 0;
     }
 }
@@ -1460,12 +1537,6 @@ void fm_render(AppState *st) {
 
     ui_card(player_box, 0);
     const FmStation *cs = cur_station();
-    if (cs) {
-        gfx_draw_text_bold(player_box.x + 22, player_box.y + 18, cs->name, 22, UI->ink);
-        gfx_draw_text(player_box.x + 22, player_box.y + 52, cs->genre, 14, UI->muted);
-    } else {
-        gfx_draw_text_bold(player_box.x + 22, player_box.y + 18, "该地区暂无电台", 22, UI->ink);
-    }
 
     char status_copy[128], sub_copy[128];
     int ok_copy = 0;
@@ -1475,9 +1546,17 @@ void fm_render(AppState *st) {
     ok_copy = g_stream_ok;
     pthread_mutex_unlock(&g_fm_lock);
 
+    gfx_set_clip(player_box.x + 18, player_box.y + 12, player_box.w - 36, 122);
+    if (cs) {
+        gfx_draw_text_bold(player_box.x + 22, player_box.y + 18, cs->name, 22, UI->ink);
+        gfx_draw_text(player_box.x + 22, player_box.y + 52, cs->genre, 14, UI->muted);
+    } else {
+        gfx_draw_text_bold(player_box.x + 22, player_box.y + 18, "该地区暂无电台", 22, UI->ink);
+    }
     gfx_draw_text(player_box.x + 22, player_box.y + 84, status_copy, 15,
                   ok_copy ? UI->ok : UI->accent);
     gfx_draw_text(player_box.x + 22, player_box.y + 108, sub_copy, 13, UI->muted);
+    gfx_reset_clip();
 
     /* 频谱：只画柱与基线，不再套一层深色底 */
     int eq_x = player_box.x + 22;

@@ -14,6 +14,7 @@
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <sys/time.h>
+#include <time.h>
 #include <unistd.h>
 
 #define WEB_CTRL_PORT   9002
@@ -87,7 +88,7 @@ static int query_param(const char *qs, const char *key, char *out, size_t cap) {
             const char *v = p + klen + 1;
             const char *amp = strchr(v, '&');
             size_t len = amp ? (size_t)(amp - v) : strlen(v);
-            char enc[256];
+            char enc[1024];
             if (len >= sizeof(enc)) len = sizeof(enc) - 1;
             memcpy(enc, v, len);
             enc[len] = '\0';
@@ -169,10 +170,6 @@ static const char *map_config_key(const char *key) {
     if (strcmp(key, "k12_en") == 0)         return "/mnt/udisk/k12_english.txt";
     if (strcmp(key, "k12_cl") == 0)         return "/mnt/udisk/k12_classical_full.txt";
     if (strcmp(key, "storybooks") == 0)     return "/mnt/udisk/storybooks.txt";
-    if (strcmp(key, "elder_meds") == 0)     return "/mnt/udisk/elder_meds.txt";
-    if (strcmp(key, "elder_msgs") == 0)     return "/mnt/udisk/elder_messages.txt";
-    if (strcmp(key, "elder_contacts") == 0) return "/mnt/udisk/elder_contacts.txt";
-    if (strcmp(key, "elder_health") == 0)   return "/mnt/udisk/elder_health.txt";
     if (strcmp(key, "studio") == 0)         return "/mnt/udisk/studio.conf";
     return NULL;
 }
@@ -186,8 +183,6 @@ static void reload_config_key(const char *key, AppState *st) {
     else if (strcmp(key, "k12_en") == 0) english_study_reload();
     else if (strcmp(key, "k12_cl") == 0) classical_study_reload();
     else if (strcmp(key, "storybooks") == 0) storybook_reload();
-    else if (strcmp(key, "elder_meds") == 0 || strcmp(key, "elder_health") == 0) elder_med_reload();
-    else if (strcmp(key, "elder_msgs") == 0 || strcmp(key, "elder_contacts") == 0) elder_family_reload();
     if (st) st->need_redraw = 1;
 }
 
@@ -245,6 +240,19 @@ static void handle_status(int cfd, AppState *st) {
 
     int th = 0, tm = 0, tp = 0, te = 0, ah = 0, am = 0, ap = 0, ae = 0;
     study_log_get(&th, &tm, &tp, &te, &ah, &am, &ap, &ae);
+    /* 跨天自动清零今日游戏局数，保证手机端显示准确 */
+    {
+        time_t now = time(NULL);
+        struct tm tmv;
+        localtime_r(&now, &tmv);
+        int today = (tmv.tm_year + 1900) * 10000 + (tmv.tm_mon + 1) * 100 + tmv.tm_mday;
+        if (st->game_today_date != today) {
+            st->game_today_date = today;
+            st->game_today_plays = 0;
+            st->game_today_reward_mask = 0;
+            app_save_config(st);
+        }
+    }
     char pet_e[64], title_e[64];
     json_escape(pet_get_name(), pet_e, sizeof(pet_e));
     json_escape(pet_get_title(), title_e, sizeof(title_e));
@@ -260,7 +268,7 @@ static void handle_status(int cfd, AppState *st) {
         "\"pet_name\":\"%s\",\"pet_level\":%d,\"pet_title\":\"%s\",\"pet_stars\":%d,"
         "\"study_today\":{\"hanzi\":%d,\"math\":%d,\"poem\":%d,\"english\":%d},"
         "\"study_total\":{\"hanzi\":%d,\"math\":%d,\"poem\":%d,\"english\":%d},"
-        "\"elder_mode\":%d,\"autostart\":%d,\"sleep_min\":%d,\"is_sleeping\":%d,"
+        "\"autostart\":%d,\"sleep_min\":%d,\"is_sleeping\":%d,"
         "\"fm_playing\":%d,\"fm_name\":\"%s\",\"fm_status\":\"%s\","
         "\"unread_notifs\":%d,\"udisk_free_mb\":%lu,\"udisk_total_mb\":%lu,"
         "\"tf_mounted\":%d,\"tf_free_mb\":%lu,\"tf_total_mb\":%lu}",
@@ -270,7 +278,7 @@ static void handle_status(int cfd, AppState *st) {
         st->game_daily_limit, st->game_today_plays, g_left,
         pet_e, pet_get_level(), title_e, pet_get_stars(),
         th, tm, tp, te, ah, am, ap, ae,
-        st->elder_mode, settings_get_autostart(), st->sleep_timeout_min, st->is_sleeping,
+        settings_get_autostart(), st->sleep_timeout_min, st->is_sleeping,
         fm_play, fm_name_e, fm_stat_e, notify_unread_count(), free_mb, total_mb,
         tf_mounted, tf_free_mb, tf_total_mb);
     send_json(cfd, 200, out);
@@ -327,14 +335,9 @@ static int handle_control(int cfd, const char *body, AppState *st) {
     if (json_get_int(body, "brightness", &v)) app_set_brightness(st, v);
     if (json_get_int(body, "volume", &v)) settings_set_vol(v);
     if (json_get_int(body, "theme", &v) && v >= 0 && v <= 3) {
+        /* 仅更新壁纸编号，严禁调用旧 ui_theme_init() 覆盖儿童主题色板 */
         st->wallpaper_theme = v;
-        ui_theme_init(v);
         gfx_build_wallpaper(v);
-        app_save_config(st);
-    }
-    if (json_get_int(body, "elder_mode", &v)) {
-        st->elder_mode = v ? 1 : 0;
-        st->elder_page = 0;
         app_save_config(st);
     }
     if (json_get_int(body, "rot", &v) && (v == 1 || v == 3)) {
@@ -420,35 +423,53 @@ static void handle_files_list(int cfd, const char *qs) {
     char dir[192] = "/mnt/udisk";
     if (!query_param(qs, "dir", dir, sizeof(dir)) || !dir[0]) snprintf(dir, sizeof(dir), "/mnt/udisk");
     if (!path_is_safe_user_dir(dir)) { send_json(cfd, 400, "{\"ok\":false,\"error\":\"forbidden\"}"); return; }
+    if (strncmp(dir, "/mnt/card", 9) == 0) {
+        ensure_tf_mounted();
+    }
 
     DIR *d = opendir(dir);
     if (!d) { send_json(cfd, 200, "{\"ok\":true,\"items\":[]}"); return; }
 
-    size_t cap = 16384, used = 0;
+    size_t cap = 65536, used = 0;
     char *out = (char *)malloc(cap);
     if (!out) { closedir(d); send_json(cfd, 500, "{\"ok\":false}"); return; }
     char dir_e[256];
     json_escape(dir, dir_e, sizeof(dir_e));
-    used += (size_t)snprintf(out + used, cap - used, "{\"ok\":true,\"dir\":\"%s\",\"items\":[", dir_e);
+    int hn = snprintf(out, cap, "{\"ok\":true,\"dir\":\"%s\",\"items\":[", dir_e);
+    if (hn < 0 || (size_t)hn >= cap - 16) {
+        closedir(d); free(out); send_json(cfd, 500, "{\"ok\":false}"); return;
+    }
+    used = (size_t)hn;
 
     int first = 1;
     struct dirent *ent;
-    while ((ent = readdir(d)) != NULL && used + 512 < cap) {
+    while ((ent = readdir(d)) != NULL) {
         if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0) continue;
-        char full[320];
+        char full[384];
         snprintf(full, sizeof(full), "%s/%s", dir, ent->d_name);
         struct stat st;
         if (stat(full, &st) != 0) continue;
-        char ne[192], pe[384];
+        char ne[384], pe[512];
         json_escape(ent->d_name, ne, sizeof(ne));
         json_escape(full, pe, sizeof(pe));
-        used += (size_t)snprintf(out + used, cap - used,
+        size_t avail = (used < cap) ? (cap - used) : 0;
+        if (avail < 32) break;
+        int n = snprintf(out + used, avail,
             "%s{\"name\":\"%s\",\"path\":\"%s\",\"is_dir\":%d,\"size\":%llu}",
             first ? "" : ",", ne, pe, S_ISDIR(st.st_mode) ? 1 : 0, (unsigned long long)st.st_size);
+        if (n < 0 || (size_t)n >= avail - 4) {
+            out[used] = '\0';
+            break;
+        }
+        used += (size_t)n;
         first = 0;
     }
     closedir(d);
-    used += (size_t)snprintf(out + used, cap - used, "]}");
+    if (used + 3 <= cap) {
+        out[used++] = ']';
+        out[used++] = '}';
+        out[used] = '\0';
+    }
     send_resp(cfd, 200, "application/json; charset=utf-8", out, used);
     free(out);
 }
@@ -463,7 +484,7 @@ static void handle_file_delete(int cfd, const char *body, AppState *st) {
         return;
     }
     sync();
-    ebook_reload(); photos_reload(); zen_reload();
+    ebook_reload(); photos_reload(); zen_reload(); video_reload(); storybook_reload();
     if (st) st->need_redraw = 1;
     send_json(cfd, 200, "{\"ok\":true}");
 }
@@ -483,7 +504,7 @@ static void sanitize_fname(const char *in, char *out, size_t cap) {
 
 static void handle_upload(int cfd, const char *qs, const char *initial, size_t init_len,
                           size_t content_len, AppState *st) {
-    char kind[24] = "ebook", raw_name[128] = "upload.bin", fname[128] = "", target[16] = "udisk";
+    char kind[24] = "ebook", raw_name[256] = "upload.bin", fname[256] = "", target[16] = "udisk";
     query_param(qs, "kind", kind, sizeof(kind));
     query_param(qs, "name", raw_name, sizeof(raw_name));
     query_param(qs, "target", target, sizeof(target));
@@ -495,48 +516,77 @@ static void handle_upload(int cfd, const char *qs, const char *initial, size_t i
         return;
     }
 
-    const char *dir = use_tf ? "/mnt/card/Books" : "/mnt/udisk/books";
-    if (strcmp(kind, "photo") == 0) dir = use_tf ? "/mnt/card/Photos" : "/mnt/udisk/photos";
-    else if (strcmp(kind, "music") == 0) dir = use_tf ? "/mnt/card/Music" : "/mnt/udisk/music";
-    else if (strcmp(kind, "video") == 0) dir = use_tf ? "/mnt/card/Videos" : "/mnt/udisk/videos";
-    else if (strcmp(kind, "storyimg") == 0) { mkdir("/mnt/udisk/storybooks", 0755); dir = "/mnt/udisk/storybooks/img"; }
     if (content_len == 0 || content_len > MAX_UPLOAD_SIZE) {
         send_json(cfd, 400, "{\"ok\":false,\"error\":\"invalid size\"}");
         return;
     }
 
+    const char *fs_root = use_tf ? "/mnt/card" : "/mnt/udisk";
+    struct statvfs sv;
+    if (statvfs(fs_root, &sv) == 0) {
+        unsigned long long free_bytes = (unsigned long long)sv.f_bavail * (unsigned long long)sv.f_frsize;
+        if (free_bytes < (unsigned long long)content_len + 262144ULL) {
+            send_json(cfd, 400, "{\"ok\":false,\"error\":\"存储空间不足，请切换TF卡或删除旧儿歌\"}");
+            return;
+        }
+    }
+
+    const char *dir = use_tf ? "/mnt/card/Books" : "/mnt/udisk/books";
+    if (strcmp(kind, "photo") == 0) dir = use_tf ? "/mnt/card/Photos" : "/mnt/udisk/photos";
+    else if (strcmp(kind, "music") == 0) dir = use_tf ? "/mnt/card/Music" : "/mnt/udisk/music";
+    else if (strcmp(kind, "video") == 0) dir = use_tf ? "/mnt/card/Videos" : "/mnt/udisk/videos";
+    else if (strcmp(kind, "storyimg") == 0) { mkdir("/mnt/udisk/storybooks", 0755); dir = "/mnt/udisk/storybooks/img"; }
+
     mkdir(dir, 0755);
-    char dst[256], tmp[272];
+    char dst[512], tmp[544];
     snprintf(dst, sizeof(dst), "%s/%s", dir, fname);
     snprintf(tmp, sizeof(tmp), "%s.tmp", dst);
     FILE *f = fopen(tmp, "wb");
     if (!f) { send_json(cfd, 500, "{\"ok\":false,\"error\":\"open failed\"}"); return; }
 
     size_t written = 0;
+    int write_err = 0;
     if (init_len > 0) {
         size_t w = (init_len > content_len) ? content_len : init_len;
-        fwrite(initial, 1, w, f);
-        written += w;
+        if (fwrite(initial, 1, w, f) != w) {
+            write_err = 1;
+        } else {
+            written += w;
+        }
     }
     struct timeval tv = {12, 0};
     setsockopt(cfd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
     uint8_t buf[8192];
-    while (written < content_len) {
+    while (!write_err && written < content_len) {
         size_t want = content_len - written;
         if (want > sizeof(buf)) want = sizeof(buf);
         ssize_t n = recv(cfd, buf, want, 0);
         if (n < 0 && errno == EINTR) continue;
         if (n <= 0) break;
-        fwrite(buf, 1, (size_t)n, f);
+        if (fwrite(buf, 1, (size_t)n, f) != (size_t)n) {
+            write_err = 1;
+            break;
+        }
         written += (size_t)n;
     }
-    fclose(f);
+    if (!write_err && fflush(f) != 0) write_err = 1;
+    if (fclose(f) != 0) write_err = 1;
+
+    if (write_err) {
+        unlink(tmp);
+        send_json(cfd, 400, "{\"ok\":false,\"error\":\"存储空间不足，请切换TF卡或删除旧儿歌\"}");
+        return;
+    }
     if (written < content_len) {
         unlink(tmp);
         send_json(cfd, 400, "{\"ok\":false,\"error\":\"incomplete upload\"}");
         return;
     }
-    rename(tmp, dst);
+    if (rename(tmp, dst) != 0) {
+        unlink(tmp);
+        send_json(cfd, 500, "{\"ok\":false,\"error\":\"save failed\"}");
+        return;
+    }
     sync();
     if (strcmp(kind, "photo") == 0) photos_reload();
     else if (strcmp(kind, "music") == 0) zen_reload();
@@ -545,7 +595,7 @@ static void handle_upload(int cfd, const char *qs, const char *initial, size_t i
     else ebook_reload();
     if (st) st->need_redraw = 1;
 
-    char de[320], resp[384];
+    char de[640], resp[768];
     json_escape(dst, de, sizeof(de));
     snprintf(resp, sizeof(resp), "{\"ok\":true,\"path\":\"%s\",\"size\":%zu}", de, written);
     send_json(cfd, 200, resp);
@@ -587,9 +637,11 @@ static int serve_disk_file(int cfd, const char *path, const char *ctype) {
 
 static void serve_webapp(int cfd, const char *path) {
     if (strcmp(path, "/manifest.json") == 0) {
-        const char *mf = "{\"name\":\"智伴助手\",\"short_name\":\"智伴\",\"start_url\":\"/\","
-                         "\"display\":\"standalone\",\"background_color\":\"#f7f5f0\","
-                         "\"theme_color\":\"#1c5d4c\"}";
+        if (serve_disk_file(cfd, "/var/upgrade/webapp/manifest.json", "application/manifest+json; charset=utf-8")) return;
+        if (serve_disk_file(cfd, "/mnt/udisk/webapp/manifest.json", "application/manifest+json; charset=utf-8")) return;
+        const char *mf = "{\"name\":\"智伴宝宝工作台\",\"short_name\":\"智伴宝宝\",\"start_url\":\"/\","
+                         "\"display\":\"standalone\",\"background_color\":\"#eef8fd\","
+                         "\"theme_color\":\"#1e9ce6\"}";
         send_resp(cfd, 200, "application/manifest+json; charset=utf-8", mf, strlen(mf));
         return;
     }
@@ -646,8 +698,8 @@ static int handle_client(int cfd, AppState *st) {
     }
     if (!body_start) return 0;
 
-    char method[12] = "", target[512] = "";
-    if (sscanf(hdr, "%11s %511s", method, target) != 2) return 0;
+    char method[12] = "", target[1024] = "";
+    if (sscanf(hdr, "%11s %1023s", method, target) != 2) return 0;
     if (strcmp(method, "OPTIONS") == 0) { send_resp(cfd, 204, "text/plain", "", 0); return 0; }
 
     char *qs = strchr(target, '?');

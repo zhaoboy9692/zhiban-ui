@@ -2,7 +2,7 @@
 """
 Send a push notification to Zhiban 1X HTTP :9002/notify.
 Usage:
-  python3 send_notify.py 192.168.31.33 "标题" "正文内容"
+  python3 send_notify.py 192.168.1.50 "标题" "正文内容"
 """
 
 import json

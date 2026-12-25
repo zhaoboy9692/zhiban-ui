@@ -96,13 +96,12 @@
   <button class="nav-btn" onclick="showTab('lifestyle', this)">4. 电台 / 待办 / 家居</button>
   <button class="nav-btn" onclick="showTab('ai', this)">5. 自定义 AI (DeepSeek)</button>
   <button class="nav-btn" onclick="showTab('files', this)">6. 内置盘 / TF 卡文件</button>
-  <button class="nav-btn" onclick="showTab('elder', this)">7. 长辈关怀与银发后台</button>
-  <button class="nav-btn" onclick="showTab('k12-en', this)">8. 英语学堂词库 (小初高)</button>
-  <button class="nav-btn" onclick="showTab('k12-cl', this)">9. 文言文课文与知识点</button>
-  <button class="nav-btn" onclick="showTab('storybooks', this)">10. 英语绘本与睡前故事</button>
+  <button class="nav-btn" onclick="showTab('k12-en', this)">7. 英语学堂词库 (小初高)</button>
+  <button class="nav-btn" onclick="showTab('k12-cl', this)">8. 文言文课文与知识点</button>
+  <button class="nav-btn" onclick="showTab('storybooks', this)">9. 英语绘本与睡前故事</button>
   <div style="margin-top:auto; font-size:12px; color:var(--muted); padding:8px 10px;">
-    唤醒词: <b style="color:var(--cyan)">小班小班</b><br>
-    (原厂唤醒词模型)
+    唤醒词: <b style="color:var(--cyan)">8 萌名可选</b><br>
+    (默认「智伴智伴」· 设置可改)
   </div>
 </aside>
 
@@ -123,8 +122,7 @@
     <div class="card">
       <h3>语音唤醒说明 & 快捷控制</h3>
       <p style="color:var(--muted); margin-top:0; line-height:1.6;">
-        机器人的语音唤醒引擎由原厂闭源模型 <code style="color:var(--cyan)">duilite/wakeup.bin</code> 驱动，唤醒词固定为
-        <b style="color:var(--amber)">「小班小班」</b>（或 <b style="color:var(--amber)">「你好小班」</b>），喊“你好小智”不会触发；也可随时按机器人顶部语音键或点下方按钮测试唤醒。
+        机器人支持 8 个响亮萌名唤醒词（默认 <b style="color:var(--amber)">「智伴智伴」</b>，可在机器人「系统设置 → 语音唤醒」切换为你好小智 / 小智小智 / 你好胖墩 / 你好豆豆 / 你好乐乐 / 你好宝宝 / 你好糖糖并重启生效）；也可随时按机器人顶部语音键或点下方按钮测试唤醒。
       </p>
       <div class="row">
         <button class="btn green" onclick="devCtrl({action:'wakeup'})">远程唤醒对话</button>
@@ -299,7 +297,7 @@
         <button class="btn green" onclick="saveSmartHome()">保存配置</button>
       </div>
       <div class="row">
-        <input id="ha-url" placeholder="Home Assistant 地址 (如 http://192.168.31.10:8123)" style="flex:1">
+        <input id="ha-url" placeholder="Home Assistant 地址 (如 http://192.168.1.50:8123)" style="flex:1">
         <input id="ha-tok" placeholder="长效访问令牌 (Long-Lived Token)" style="flex:1">
       </div>
       <div class="grid3" id="ha-devs" style="margin-top:12px;"></div>
@@ -414,109 +412,7 @@
     </div>
   </section>
 
-  <!-- 7. ELDER CARE DASHBOARD -->
-  <section id="tab-elder" class="tab-pane">
-    <div class="row" style="justify-content:space-between;">
-      <h2>长辈关怀、健康与银发陪伴后台</h2>
-      <div class="row" style="margin:0">
-        <a class="btn green" href="/api/elder/memoirs/export" target="_blank" style="text-decoration:none">导出回忆录 TXT</a>
-        <button class="btn gray" onclick="loadElder()">刷新看板</button>
-      </div>
-    </div>
-
-    <div id="el-sos-banner" class="card" style="display:none;background:rgba(244,63,94,.22);border:2px solid var(--rose);">
-      <div class="row" style="justify-content:space-between;margin:0">
-        <div>
-          <div style="font-size:18px;font-weight:700;color:#fda4af">紧急求助 SOS 已触发！</div>
-          <div id="el-sos-msg" style="color:#fecdd3;margin-top:4px">--</div>
-        </div>
-        <button class="btn rose" onclick="clearSOS()">已确认联系，解除警报</button>
-      </div>
-    </div>
-
-    <div class="grid3">
-      <div class="card"><div class="stat-lbl">今日平安签到 / 上次活跃</div><div class="stat-val" id="el-safety-val" style="font-size:18px">--</div></div>
-      <div class="card"><div class="stat-lbl">今日服药打卡进度</div><div class="stat-val" id="el-med-prog">--</div></div>
-      <div class="card"><div class="stat-lbl">亲情留言 / 口述回忆</div><div class="stat-val" id="el-msg-cnt">--</div></div>
-    </div>
-
-    <div class="grid2">
-      <div class="card">
-        <h3>吃药定时提醒（到点机器人全屏播报+打卡）</h3>
-        <table>
-          <thead><tr><th>时间</th><th>药名</th><th>剂量</th><th>启用</th><th>今日打卡</th><th></th></tr></thead>
-          <tbody id="tb-el-meds"></tbody>
-        </table>
-        <div class="row" style="margin-top:10px">
-          <input id="el-med-time" value="18:00" placeholder="HH:MM" style="width:82px">
-          <input id="el-med-name" placeholder="药名(如阿司匹林)" style="flex:1">
-          <input id="el-med-dose" placeholder="剂量(如1片)" style="width:110px">
-          <button class="btn" onclick="addElderMed()">添加</button>
-          <button class="btn green" onclick="saveElderMeds()">保存并同步</button>
-        </div>
-      </div>
-
-      <div class="card">
-        <h3>亲情留言板（文字直达桌面 · 接收长辈原声回复）</h3>
-        <div class="row">
-          <input id="el-msg-sender" value="女儿/儿子" placeholder="称呼" style="width:110px">
-          <input id="el-msg-text" placeholder="给爸妈发一句话，机器人会弹窗+语音读出来..." style="flex:1">
-          <button class="btn green" onclick="sendElderMsg()">发送</button>
-        </div>
-        <div id="el-msg-list" style="max-height:240px;overflow-y:auto"></div>
-      </div>
-    </div>
-
-    <div class="grid2">
-      <div class="card">
-        <h3>健康日记（血压 / 心率 / 血糖趋势）</h3>
-        <div class="row">
-          <input id="el-bp-sys" type="number" placeholder="高压" style="width:76px">
-          <input id="el-bp-dia" type="number" placeholder="低压" style="width:76px">
-          <input id="el-bp-pul" type="number" placeholder="心率" style="width:76px">
-          <input id="el-bp-sug" type="number" step="0.1" placeholder="血糖" style="width:76px">
-          <input id="el-bp-note" placeholder="备注" style="flex:1">
-          <button class="btn" onclick="addElderHealth()">补录</button>
-        </div>
-        <table>
-          <thead><tr><th>时间</th><th>血压/心率/血糖</th><th>状态</th></tr></thead>
-          <tbody id="tb-el-health"></tbody>
-        </table>
-      </div>
-
-      <div class="card">
-        <h3>紧急联系人与无感看护预警</h3>
-        <div class="row">
-          <input id="el-c-name" placeholder="联系人姓名" style="width:120px">
-          <input id="el-c-phone" placeholder="紧急电话" style="flex:1">
-        </div>
-        <div class="row">
-          <input id="el-c-note" placeholder="医疗备注（血型、过敏史、慢性病）" style="flex:1">
-          <span>无交互预警(小时):</span>
-          <input id="el-inactive-h" type="number" min="2" max="168" value="24" style="width:74px">
-          <button class="btn green" onclick="saveElderContacts()">保存同步</button>
-        </div>
-
-        <h3 style="margin-top:16px">银发暖心陪伴人设 & 慢语速</h3>
-        <div class="row">
-          <input id="el-p-name" placeholder="称呼(如张爷爷)" style="width:130px">
-          <input id="el-p-hobbies" placeholder="长辈爱好(戏曲/散步/养花)" style="flex:1">
-        </div>
-        <div class="row">
-          <label><input type="checkbox" id="el-p-en"> 开启暖心陪伴+防诈骗提示词</label>
-          <label style="margin-left:12px"><input type="checkbox" id="el-p-slow" checked> 放慢播报语速 (155wpm)</label>
-          <button class="btn amber" style="margin-left:auto" onclick="saveElderPersona()">应用 AI 人设</button>
-        </div>
-      </div>
-    </div>
-
-    <div class="card">
-      <h3>口述回忆录档案（自动整理文字 + 永久保留原声）</h3>
-      <div id="el-memoir-list"></div>
-    </div>
-  </section>
-
-  <!-- 8. K12 ENGLISH ACADEMY -->
+  <!-- 7. K12 ENGLISH ACADEMY -->
   <section id="tab-k12-en" class="tab-pane">
     <div class="row" style="justify-content:space-between;">
       <h2>英语学堂 · 小初高分级分单元词库 (<span id="k12-en-cnt">0</span>)</h2>
@@ -688,7 +584,6 @@ function showTab(id, btn) {
   if (id === 'lifestyle') loadLifestyle();
   if (id === 'ai') loadVoiceCfg();
   if (id === 'files') browseDir('/mnt/udisk');
-  if (id === 'elder') loadElder();
   if (id === 'k12-en') loadK12En();
   if (id === 'k12-cl') loadK12Cl();
   if (id === 'storybooks') loadStorybooks();
@@ -963,142 +858,8 @@ async function browseDir(dir) {
     </tr>`).join('');
 }
 
-let elderMeds = [];
 function escHtml(s) {
   return String(s || '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-}
-async function loadElder() {
-  const d = await api('/api/elder/dashboard');
-  elderMeds = d.meds || [];
-  const saf = d.safety || {};
-  const sosB = document.getElementById('el-sos-banner');
-  if (saf.sos_active) {
-    sosB.style.display = 'block';
-    document.getElementById('el-sos-msg').textContent = `触发时间：${saf.sos_time || '--'} · ${(saf.sos_history && saf.sos_history[0] && saf.sos_history[0].note) || ''}`;
-  } else {
-    sosB.style.display = 'none';
-  }
-  const al = saf.alert_level || 'normal';
-  const lvlTxt = al === 'sos' ? '紧急求助中' : (al === 'inactive' ? '长期未活跃预警!' : '今日状态正常');
-  const elS = document.getElementById('el-safety-val');
-  elS.textContent = `${lvlTxt} · ${saf.last_active_str || '--'} (${saf.inactive_hours || 0}h前)`;
-  elS.style.color = al === 'sos' ? '#f43f5e' : (al === 'inactive' ? '#f59e0b' : '#10b981');
-
-  const today = new Date().toISOString().slice(0, 10);
-  const enabledM = elderMeds.filter(m => m.enabled);
-  const takenM = enabledM.filter(m => m.last_taken === today);
-  document.getElementById('el-med-prog').textContent = `${takenM.length} / ${enabledM.length} 已打卡`;
-
-  const msgs = d.messages || [];
-  const mems = d.memoirs || [];
-  document.getElementById('el-msg-cnt').textContent = `${msgs.length} 条留言 · ${mems.length} 篇回忆`;
-
-  renderElderMeds();
-
-  document.getElementById('el-msg-list').innerHTML = msgs.slice(0, 12).map(m => `
-    <div style="background:#0f172a;padding:9px 11px;border-radius:8px;margin-bottom:7px;border-left:3px solid ${m.direction==='from_robot'?'#10b981':'#3b82f6'}">
-      <div style="font-size:12px;color:var(--muted)">${escHtml(m.ts)} · <b>${escHtml(m.sender)}</b> (${m.direction==='from_robot'?'长辈发回':'家人发送'})</div>
-      <div style="margin-top:4px;font-size:14px">${escHtml(m.text)}</div>
-      ${m.audio_file ? `<audio controls src="/api/elder/audio/${encodeURIComponent(m.audio_file)}" style="margin-top:6px;height:30px;width:100%"></audio>` : ''}
-    </div>`).join('') || '<div style="color:var(--muted)">暂无亲情留言</div>';
-
-  const hlogs = d.health_logs || [];
-  document.getElementById('tb-el-health').innerHTML = hlogs.slice(0, 12).map(h => `
-    <tr>
-      <td style="font-size:12px;color:var(--muted)">${escHtml(h.ts)}</td>
-      <td>${h.sys||0}/${h.dia||0} mmHg · 心率 ${h.pulse||0}${h.sugar>0?` · 血糖 ${h.sugar}`:''}</td>
-      <td><span class="pill" style="background:${h.status==='正常'?'rgba(16,185,129,.18)':'rgba(244,63,94,.2)'};color:${h.status==='正常'?'#34d399':'#fda4af'}">${escHtml(h.status)}</span></td>
-    </tr>`).join('') || '<tr><td colspan="3" style="color:var(--muted)">暂无健康记录（长辈可在机器人口述或手动记录）</td></tr>';
-
-  const c0 = (saf.contacts && saf.contacts[0]) || {};
-  document.getElementById('el-c-name').value = c0.name || '';
-  document.getElementById('el-c-phone').value = c0.phone || '';
-  document.getElementById('el-c-note').value = c0.note || '';
-  document.getElementById('el-inactive-h').value = saf.inactive_alert_hours || 24;
-
-  const p = d.elder_persona || {};
-  document.getElementById('el-p-name').value = p.elder_name || '';
-  document.getElementById('el-p-hobbies').value = p.hobbies || '';
-  document.getElementById('el-p-en').checked = !!p.enabled;
-  document.getElementById('el-p-slow').checked = p.slow_tts !== false;
-
-  document.getElementById('el-memoir-list').innerHTML = mems.slice(0, 10).map(mm => `
-    <div style="background:#0f172a;padding:12px;border-radius:10px;margin-bottom:8px;border:1px solid var(--border)">
-      <div class="row" style="justify-content:space-between;margin-bottom:4px">
-        <b>${escHtml(mm.title)}</b><span style="font-size:12px;color:var(--muted)">${escHtml(mm.ts)}</span>
-      </div>
-      <div style="font-size:14px;line-height:1.5">${escHtml(mm.story_text || mm.raw_text)}</div>
-      ${mm.audio_file ? `<audio controls src="/api/elder/audio/${encodeURIComponent(mm.audio_file)}" style="margin-top:8px;height:30px;width:100%"></audio>` : ''}
-    </div>`).join('') || '<div style="color:var(--muted)">暂无口述回忆录（长辈可在「口述回忆」页面按提示聊往事并存档）</div>';
-}
-function renderElderMeds() {
-  const today = new Date().toISOString().slice(0, 10);
-  document.getElementById('tb-el-meds').innerHTML = elderMeds.map((m, i) => `
-    <tr>
-      <td><input value="${escHtml(m.time)}" onchange="elderMeds[${i}].time=this.value" style="width:68px"></td>
-      <td><input value="${escHtml(m.name)}" onchange="elderMeds[${i}].name=this.value" style="width:110px"></td>
-      <td><input value="${escHtml(m.dosage)}" onchange="elderMeds[${i}].dosage=this.value" style="width:110px"></td>
-      <td><input type="checkbox" ${m.enabled?'checked':''} onchange="elderMeds[${i}].enabled=this.checked"></td>
-      <td style="font-size:12px;color:${m.last_taken===today?'#34d399':'var(--muted)'}">${m.last_taken===today?'已服 '+(m.last_taken_time||''):'待服'}</td>
-      <td><button class="btn rose" style="padding:4px 8px" onclick="elderMeds.splice(${i},1);renderElderMeds()">删</button></td>
-    </tr>`).join('');
-}
-function addElderMed() {
-  const t = document.getElementById('el-med-time').value.trim();
-  const n = document.getElementById('el-med-name').value.trim();
-  const d = document.getElementById('el-med-dose').value.trim() || '1片';
-  if (!t || !n) return toast('请填写服药时间和药名', true);
-  elderMeds.push({id: Date.now() % 100000, time: t, name: n, dosage: d, enabled: true, last_taken: ''});
-  document.getElementById('el-med-name').value = '';
-  document.getElementById('el-med-dose').value = '';
-  renderElderMeds();
-}
-async function saveElderMeds() {
-  const r = await api('/api/elder/meds', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({meds: elderMeds})});
-  if (r.ok) { toast('吃药提醒已保存并同步到机器人'); loadElder(); }
-  else toast('保存失败', true);
-}
-async function sendElderMsg() {
-  const sender = document.getElementById('el-msg-sender').value.trim() || '家人';
-  const text = document.getElementById('el-msg-text').value.trim();
-  if (!text) return toast('请输入留言内容', true);
-  const r = await api('/api/elder/messages', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({sender, text})});
-  if (r.ok) { document.getElementById('el-msg-text').value=''; toast('亲情留言已送达机器人'); loadElder(); }
-}
-async function addElderHealth() {
-  const payload = {
-    sys: parseInt(document.getElementById('el-bp-sys').value || '0', 10),
-    dia: parseInt(document.getElementById('el-bp-dia').value || '0', 10),
-    pulse: parseInt(document.getElementById('el-bp-pul').value || '0', 10),
-    sugar: parseFloat(document.getElementById('el-bp-sug').value || '0'),
-    note: document.getElementById('el-bp-note').value.trim(),
-  };
-  await api('/api/elder/health', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(payload)});
-  toast('健康记录已保存'); loadElder();
-}
-async function saveElderContacts() {
-  const contacts = [{
-    name: document.getElementById('el-c-name').value.trim() || '家人',
-    phone: document.getElementById('el-c-phone').value.trim(),
-    note: document.getElementById('el-c-note').value.trim(),
-  }];
-  const hrs = parseInt(document.getElementById('el-inactive-h').value || '24', 10);
-  await api('/api/elder/contacts', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({contacts, inactive_alert_hours: hrs})});
-  toast('紧急联系人与平安阈值已同步'); loadElder();
-}
-async function saveElderPersona() {
-  const payload = {
-    enabled: document.getElementById('el-p-en').checked,
-    slow_tts: document.getElementById('el-p-slow').checked,
-    elder_name: document.getElementById('el-p-name').value.trim(),
-    hobbies: document.getElementById('el-p-hobbies').value.trim(),
-  };
-  await api('/api/elder/persona', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(payload)});
-  toast('银发 AI 陪伴人设与语速设置已生效');
-}
-async function clearSOS() {
-  await api('/api/elder/sos_clear', {method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'});
-  toast('SOS 警报已解除'); loadElder();
 }
 
 let k12En = [], k12Cl = [], clSel = 0;

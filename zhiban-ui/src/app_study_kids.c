@@ -19,19 +19,28 @@ typedef struct {
     int today_stars; /* 每日学习星星次数上限 10 */
 } StudyLog;
 
-static StudyLog g_log = {
-    .today_date = 0,
-    .t_hanzi = 2, .t_math = 3, .t_poem = 1, .t_en = 4,
-    .tot_hanzi = 28, .tot_math = 35, .tot_poem = 12, .tot_en = 46,
-    .today_stars = 0
-};
+static StudyLog g_log = {0};
 static int g_log_loaded = 0;
+
+/* 每日防刷星位图：同一汉字/同一古诗当日仅首次测验答对发星 */
+static int g_reward_ymd = 0;
+static uint8_t g_hz_rewarded[500];
+static uint8_t g_pm_rewarded[120];
 
 static int study_today_ymd(void) {
     time_t now = time(NULL);
     struct tm tmv;
     localtime_r(&now, &tmv);
     return (tmv.tm_year + 1900) * 10000 + (tmv.tm_mon + 1) * 100 + tmv.tm_mday;
+}
+
+static void study_reward_roll(void) {
+    int today = study_today_ymd();
+    if (g_reward_ymd != today) {
+        g_reward_ymd = today;
+        memset(g_hz_rewarded, 0, sizeof(g_hz_rewarded));
+        memset(g_pm_rewarded, 0, sizeof(g_pm_rewarded));
+    }
 }
 
 static void study_log_roll(void) {
@@ -50,34 +59,36 @@ static void study_log_load(void) {
     if (g_log_loaded) return;
     g_log_loaded = 1;
     FILE *f = fopen(STUDY_LOG_PATH, "r");
-    if (!f) return;
-    char line[64];
-    while (fgets(line, sizeof(line), f)) {
-        int v = 0;
-        if (sscanf(line, "today_date=%d", &v) == 1) g_log.today_date = v;
-        else if (sscanf(line, "t_hanzi=%d", &v) == 1) g_log.t_hanzi = v;
-        else if (sscanf(line, "t_math=%d", &v) == 1) g_log.t_math = v;
-        else if (sscanf(line, "t_poem=%d", &v) == 1) g_log.t_poem = v;
-        else if (sscanf(line, "t_en=%d", &v) == 1) g_log.t_en = v;
-        else if (sscanf(line, "tot_hanzi=%d", &v) == 1) g_log.tot_hanzi = v;
-        else if (sscanf(line, "tot_math=%d", &v) == 1) g_log.tot_math = v;
-        else if (sscanf(line, "tot_poem=%d", &v) == 1) g_log.tot_poem = v;
-        else if (sscanf(line, "tot_en=%d", &v) == 1) g_log.tot_en = v;
-        else if (sscanf(line, "today_stars=%d", &v) == 1) g_log.today_stars = v;
+    if (f) {
+        char line[64];
+        while (fgets(line, sizeof(line), f)) {
+            int v = 0;
+            if (sscanf(line, "today_date=%d", &v) == 1) g_log.today_date = v;
+            else if (sscanf(line, "t_hanzi=%d", &v) == 1) g_log.t_hanzi = v;
+            else if (sscanf(line, "t_math=%d", &v) == 1) g_log.t_math = v;
+            else if (sscanf(line, "t_poem=%d", &v) == 1) g_log.t_poem = v;
+            else if (sscanf(line, "t_en=%d", &v) == 1) g_log.t_en = v;
+            else if (sscanf(line, "tot_hanzi=%d", &v) == 1) g_log.tot_hanzi = v;
+            else if (sscanf(line, "tot_math=%d", &v) == 1) g_log.tot_math = v;
+            else if (sscanf(line, "tot_poem=%d", &v) == 1) g_log.tot_poem = v;
+            else if (sscanf(line, "tot_en=%d", &v) == 1) g_log.tot_en = v;
+            else if (sscanf(line, "today_stars=%d", &v) == 1) g_log.today_stars = v;
+        }
+        fclose(f);
     }
-    fclose(f);
     study_log_roll();
 }
 
 static void study_log_save(void) {
-    FILE *f = fopen(STUDY_LOG_PATH, "w");
+    FILE *f = fopen(STUDY_LOG_PATH ".tmp", "w");
     if (!f) return;
-    fprintf(f,
-            "today_date=%d\nt_hanzi=%d\nt_math=%d\nt_poem=%d\nt_en=%d\n"
-            "tot_hanzi=%d\ntot_math=%d\ntot_poem=%d\ntot_en=%d\ntoday_stars=%d\n",
-            g_log.today_date, g_log.t_hanzi, g_log.t_math, g_log.t_poem, g_log.t_en,
-            g_log.tot_hanzi, g_log.tot_math, g_log.tot_poem, g_log.tot_en, g_log.today_stars);
-    fclose(f);
+    int ok = (fprintf(f,
+                      "today_date=%d\nt_hanzi=%d\nt_math=%d\nt_poem=%d\nt_en=%d\n"
+                      "tot_hanzi=%d\ntot_math=%d\ntot_poem=%d\ntot_en=%d\ntoday_stars=%d\n",
+                      g_log.today_date, g_log.t_hanzi, g_log.t_math, g_log.t_poem, g_log.t_en,
+                      g_log.tot_hanzi, g_log.tot_math, g_log.tot_poem, g_log.tot_en, g_log.today_stars) > 0);
+    if (fclose(f) != 0) ok = 0;
+    if (ok) rename(STUDY_LOG_PATH ".tmp", STUDY_LOG_PATH);
 }
 
 void study_log_add(int kind) {
@@ -87,7 +98,7 @@ void study_log_add(int kind) {
     else if (kind == 1) { g_log.t_math++; g_log.tot_math++; }
     else if (kind == 2) { g_log.t_poem++; g_log.tot_poem++; }
     else if (kind == 3) { g_log.t_en++; g_log.tot_en++; }
-    /* 学习激励：取消每日上限，每次打卡/答对大方奖励 +3 星星币！ */
+    g_log.today_stars += 3;
     pet_add_stars(3);
     study_log_save();
 }
@@ -106,27 +117,45 @@ void study_log_get(int *t_hanzi, int *t_math, int *t_poem, int *t_en,
     if (tot_en)    *tot_en = g_log.tot_en;
 }
 
+#ifndef ZB_PREVIEW
 static void url_enc(const char *src, char *dst, size_t cap) {
     static const char hex[] = "0123456789ABCDEF";
+    if (!cap) return;
     size_t j = 0;
-    for (size_t i = 0; src && src[i] != '\0' && j + 4 < cap; i++) {
-        unsigned char c = (unsigned char)src[i];
-        if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
-            (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.') {
-            dst[j++] = (char)c;
-        } else {
-            dst[j++] = '%';
-            dst[j++] = hex[(c >> 4) & 0x0F];
-            dst[j++] = hex[c & 0x0F];
+    const char *p = src ? src : "";
+    const char *end = p + strlen(p);
+    while (p < end) {
+        const char *cur = p;
+        utf8_next(&p, end);
+        size_t clen = (size_t)(p - cur);
+        size_t need = 0;
+        for (size_t k = 0; k < clen; k++) {
+            unsigned char c = (unsigned char)cur[k];
+            need += ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                     (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.') ? 1 : 3;
+        }
+        if (j + need >= cap) break;
+        for (size_t k = 0; k < clen; k++) {
+            unsigned char c = (unsigned char)cur[k];
+            if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.') {
+                dst[j++] = (char)c;
+            } else {
+                dst[j++] = '%';
+                dst[j++] = hex[(c >> 4) & 0x0F];
+                dst[j++] = hex[c & 0x0F];
+            }
         }
     }
     dst[j] = '\0';
 }
+#endif
 
 static void speak_zh(const char *text, const char *key) {
     if (voice_hud_is_session_busy() || !text || !text[0]) return;
 #ifndef ZB_PREVIEW
-    char enc[256], url[384], cache[160];
+    sound_fx_stop();
+    char enc[768], url[900], cache[160];
     url_enc(text, enc, sizeof(enc));
     snprintf(url, sizeof(url), "http://dict.youdao.com/dictvoice?audio=%s&le=zh", enc);
     snprintf(cache, sizeof(cache), "/mnt/udisk/tts_cache/st_%s.mp3", key);
@@ -204,7 +233,7 @@ static const HanziItem g_hanzi[HANZI_COUNT] = {
     {"身", "shen", "身体 · 身边", "多运动让身体棒棒。", "身体"},
     {"脚", "jiao", "小脚 · 脚步", "光着小脚踩软软沙子。", "身体"},
     {"鼻", "bi", "鼻子 · 鼻尖", "小狗用鼻子闻香味。", "身体"},
-    {"舌", "she", "舌头 · 口舌", "尝一尝西瓜真甜。", "身体"},
+    {"舌", "she", "舌头 · 口舌", "伸出小舌头尝一口甜西瓜。", "身体"},
     {"眉", "mei", "眉毛 · 眉眼", "妹妹笑起来眉眼弯弯。", "身体"},
     /* 动物 (20) */
     {"猫", "mao", "小猫 · 熊猫", "小猫开着黄色小飞机。", "动物"},
@@ -234,7 +263,7 @@ static const HanziItem g_hanzi[HANZI_COUNT] = {
     {"下", "xia", "下雨 · 下楼", "下楼散步呼吸新鲜空气。", "生活"},
     {"左", "zuo", "左手 · 左边", "左手画圆右手画方。", "生活"},
     {"右", "you", "右手 · 右边", "过马路看看左右两边。", "生活"},
-    {"中", "zhong", "中间 · 中国", "我爱美丽的祖国。", "生活"},
+    {"中", "zhong", "中间 · 中国", "我爱美丽的中国。", "生活"},
     {"多", "duo", "很多 · 多少", "天上的星星数不清多少。", "生活"},
     {"少", "shao", "多少 · 很少", "少吃糖果保护牙齿。", "生活"},
     {"来", "lai", "回来 · 起来", "欢迎小朋友来我家玩。", "生活"},
@@ -247,7 +276,7 @@ static const HanziItem g_hanzi[HANZI_COUNT] = {
     {"妈", "ma", "妈妈 · 好妈妈", "妈妈给我讲睡前故事。", "生活"},
     {"我", "wo", "我们 · 我爱", "我爱爸爸妈妈和老师。", "生活"},
     {"你", "ni", "你好 · 你们", "见到朋友要说你好。", "生活"},
-    {"他", "ta", "他们 · 他人", "我们和大家友好相处。", "生活"},
+    {"他", "ta", "他们 · 他人", "我和他是形影不离的好朋友。", "生活"},
     {"好", "hao", "很好 · 你好", "今天又是美好的一天。", "生活"},
     {"爱", "ai", "爱心 · 热爱", "我爱画画也爱唱歌。", "生活"},
     {"家", "jia", "回家 · 大家", "温暖的家最舒服。", "生活"},
@@ -446,7 +475,7 @@ static const HanziItem g_hanzi[HANZI_COUNT] = {
     {"饭", "fan", "米饭 · 吃饭", "香喷喷的米饭要吃光光。", "食物"},
     {"粥", "zhou", "白粥 · 喝粥", "早上喝一碗热乎小米粥。", "食物"},
     {"汤", "tang", "喝汤 · 菜汤", "妈妈炖的玉米汤真好喝。", "食物"},
-    {"肉", "rou", "猪肉 · 牛肉", "荤素搭配吃饭身体才棒。", "食物"},
+    {"肉", "rou", "猪肉 · 牛肉", "红烧肉配青菜营养真均衡。", "食物"},
     {"蛋", "dan", "鸡蛋 · 蛋糕", "每天吃一个水煮鸡蛋。", "食物"},
     {"糖", "tang", "糖果 · 冰糖", "吃完甜糖果记得漱漱口。", "食物"},
     {"盐", "yan", "食盐 · 盐巴", "炒菜放一点点盐就够味。", "食物"},
@@ -703,7 +732,7 @@ static const PoemItem g_poems[POEM_COUNT] = {
     {"饮湖上初晴后雨", "宋·苏轼", "水光潋滟晴方好，", "山色空蒙雨亦奇。", "欲把西湖比西子，", "淡妆浓抹总相宜。", "西湖无论是晴天还是雨天都像仙女一样美！"},
     {"惠崇春江晚景", "宋·苏轼", "竹外桃花三两枝，", "春江水暖鸭先知。", "蒌蒿满地芦芽短，", "正是河豚欲上时。", "江水变暖和了，小鸭子第一个游下水知道啦！"},
     {"题西林壁", "宋·苏轼", "横看成岭侧成峰，", "远近高低各不同。", "不识庐山真面目，", "只缘身在此山中。", "从不同的角度看大山，看到的风景完全不一样！"},
-    {"元日", "宋·王安石", "爆竹声中一岁除，", "春风送暖入屠苏。", "千门万户曈曈日，", "总把新桃换旧符。", "噼里啪啦放鞭炮贴春联，快快乐乐迎新年啦！"},
+    {"画鸡", "明·唐寅", "头上红冠不用裁，", "满身雪白走将来。", "平生不敢轻言语，", "一叫千门万户开。", "大公鸡头戴红冠全身雪白，一打鸣家家户户都醒啦！"},
     /* === 扩充 84 首经典必背古诗 === */
     {"悯农二", "唐·李绅", "春种一粒粟，", "秋收万颗子。", "四海无闲田，", "农夫犹饿死。", "农民伯伯辛苦耕种，我们要珍惜每一粒粮食！"},
     {"绝句·迟日江山丽", "唐·杜甫", "迟日江山丽，", "春风花草香。", "泥融飞燕子，", "沙暖睡鸳鸯。", "春日阳光暖暖，燕子忙碌飞舞，鸳鸯安心睡觉。"},
@@ -802,12 +831,33 @@ static int g_toast_ok = 0;
 
 static void make_hanzi_quiz(void) {
     g_hz_ans = rand() % 4;
+    for (int i = 0; i < 4; i++) g_hz_opts[i] = -1;
     g_hz_opts[g_hz_ans] = g_hz_idx;
     for (int i = 0; i < 4; i++) {
         if (i == g_hz_ans) continue;
-        int p = rand() % HANZI_COUNT;
-        while (p == g_hz_idx) p = rand() % HANZI_COUNT;
-        g_hz_opts[i] = p;
+        int chosen = -1;
+        for (int tries = 0; tries < 80; tries++) {
+            int p = rand() % HANZI_COUNT;
+            int dup = 0;
+            for (int j = 0; j < 4; j++) {
+                if (g_hz_opts[j] == p) { dup = 1; break; }
+            }
+            if (dup) continue;
+            /* 优先避开同音干扰字，确保唯一读音答案 */
+            if (tries < 50 && strcmp(g_hanzi[p].py, g_hanzi[g_hz_idx].py) == 0) continue;
+            chosen = p;
+            break;
+        }
+        if (chosen < 0) {
+            chosen = (g_hz_idx + i + 1) % HANZI_COUNT;
+            while (1) {
+                int dup = 0;
+                for (int j = 0; j < 4; j++) if (g_hz_opts[j] == chosen) { dup = 1; break; }
+                if (!dup) break;
+                chosen = (chosen + 1) % HANZI_COUNT;
+            }
+        }
+        g_hz_opts[i] = chosen;
     }
 }
 
@@ -824,32 +874,70 @@ static void make_math_q(void) {
     }
     g_m_ans = g_ma + g_mb;
     int pos = rand() % 4;
+    for (int i = 0; i < 4; i++) g_m_opts[i] = -1;
+    g_m_opts[pos] = g_m_ans;
     for (int i = 0; i < 4; i++) {
-        if (i == pos) g_m_opts[i] = g_m_ans;
-        else {
-            int v = g_m_ans + (i - pos) * (rand() % 2 ? 1 : 2);
-            if (v <= 0 || v == g_m_ans) v = g_m_ans + i + 1;
-            g_m_opts[i] = v;
+        if (i == pos) continue;
+        int cand = -1;
+        for (int tries = 0; tries < 64; tries++) {
+            int step = 1 + (rand() % 4);
+            if (rand() % 2) step = -step;
+            int v = g_m_ans + step;
+            if (v <= 0 || v == g_m_ans) continue;
+            int dup = 0;
+            for (int j = 0; j < 4; j++) {
+                if (g_m_opts[j] == v) { dup = 1; break; }
+            }
+            if (!dup) { cand = v; break; }
         }
+        if (cand <= 0) {
+            cand = 1;
+            while (1) {
+                int dup = 0;
+                for (int j = 0; j < 4; j++) if (g_m_opts[j] == cand) { dup = 1; break; }
+                if (!dup && cand != g_m_ans) break;
+                cand++;
+            }
+        }
+        g_m_opts[i] = cand;
     }
     g_toast[0] = '\0';
 }
 
 static void make_poem_quiz(void) {
     g_pm_ans = rand() % 4;
+    for (int i = 0; i < 4; i++) g_pm_opts[i] = -1;
     g_pm_opts[g_pm_ans] = g_pm_idx;
     for (int i = 0; i < 4; i++) {
         if (i == g_pm_ans) continue;
-        int p = rand() % POEM_COUNT;
-        while (p == g_pm_idx) p = rand() % POEM_COUNT;
-        g_pm_opts[i] = p;
+        int chosen = -1;
+        for (int tries = 0; tries < 80; tries++) {
+            int p = rand() % POEM_COUNT;
+            int dup = 0;
+            for (int j = 0; j < 4; j++) {
+                if (g_pm_opts[j] == p ||
+                    (g_pm_opts[j] >= 0 && strcmp(g_poems[g_pm_opts[j]].l4, g_poems[p].l4) == 0)) {
+                    dup = 1; break;
+                }
+            }
+            if (!dup) { chosen = p; break; }
+        }
+        if (chosen < 0) {
+            chosen = (g_pm_idx + i + 1) % POEM_COUNT;
+            while (1) {
+                int dup = 0;
+                for (int j = 0; j < 4; j++) if (g_pm_opts[j] == chosen) { dup = 1; break; }
+                if (!dup) break;
+                chosen = (chosen + 1) % POEM_COUNT;
+            }
+        }
+        g_pm_opts[i] = chosen;
     }
 }
 
 void study_kids_init(void) {
     study_log_load();
-    g_ma = 8; g_mb = 5; g_m_ans = 13;
-    g_m_opts[0] = 12; g_m_opts[1] = 13; g_m_opts[2] = 14; g_m_opts[3] = 15;
+    make_math_q();
     make_hanzi_quiz();
     make_poem_quiz();
 }
@@ -870,7 +958,7 @@ static void draw_study_topbar(const AppState *st, const char *title) {
 
     Rect b_back = {16, 12, 108, 46};
     gfx_fill_round_rect(b_back.x, b_back.y, b_back.w, b_back.h, 23, kt->back_btn);
-    gfx_draw_text_centered(b_back, "‹ 返回", 20, rgb565(255, 255, 255));
+    gfx_draw_text_centered(b_back, "< 返回", 20, rgb565(255, 255, 255));
 
     gfx_draw_text_centered((Rect){160, 12, 460, 46}, title, 27, kt->title_ink);
 
@@ -929,7 +1017,7 @@ static void render_hanzi(const AppState *st) {
         Rect b_next = {628, 398, 136, 56};
         gfx_fill_round_rect(b_prev.x, b_prev.y, b_prev.w, b_prev.h, 22, rgb565(255, 255, 255));
         gfx_stroke_round_rect(b_prev.x, b_prev.y, b_prev.w, b_prev.h, 22, 2, kt->card_border);
-        gfx_draw_text_centered(b_prev, "‹ 上一字", 19, kt->title_ink);
+        gfx_draw_text_centered(b_prev, "< 上一字", 19, kt->title_ink);
 
         gfx_fill_round_rect(b_say.x, b_say.y, b_say.w, b_say.h, 22, kt->accent);
         gfx_draw_text_centered(b_say, "听读音", 21, rgb565(255, 255, 255));
@@ -939,7 +1027,7 @@ static void render_hanzi(const AppState *st) {
 
         gfx_fill_round_rect(b_next.x, b_next.y, b_next.w, b_next.h, 22, rgb565(255, 255, 255));
         gfx_stroke_round_rect(b_next.x, b_next.y, b_next.w, b_next.h, 22, 2, kt->card_border);
-        gfx_draw_text_centered(b_next, "下一字 ›", 19, kt->title_ink);
+        gfx_draw_text_centered(b_next, "下一字 >", 19, kt->title_ink);
     } else {
         char qbuf[80];
         snprintf(qbuf, sizeof(qbuf), "找一找读「%s」的字！（提示：%s）", it->py, it->words);
@@ -1085,7 +1173,7 @@ static void render_poem(const AppState *st) {
         Rect b_next = {628, 398, 128, 56};
         gfx_fill_round_rect(b_prev.x, b_prev.y, b_prev.w, b_prev.h, 22, rgb565(255, 255, 255));
         gfx_stroke_round_rect(b_prev.x, b_prev.y, b_prev.w, b_prev.h, 22, 2, kt->card_border);
-        gfx_draw_text_centered(b_prev, "‹ 上一首", 19, kt->title_ink);
+        gfx_draw_text_centered(b_prev, "< 上一首", 19, kt->title_ink);
 
         gfx_fill_round_rect(b_say.x, b_say.y, b_say.w, b_say.h, 22, kt->accent);
         gfx_draw_text_centered(b_say, "朗读古诗", 21, rgb565(255, 255, 255));
@@ -1095,7 +1183,7 @@ static void render_poem(const AppState *st) {
 
         gfx_fill_round_rect(b_next.x, b_next.y, b_next.w, b_next.h, 22, rgb565(255, 255, 255));
         gfx_stroke_round_rect(b_next.x, b_next.y, b_next.w, b_next.h, 22, 2, kt->card_border);
-        gfx_draw_text_centered(b_next, "下一首 ›", 19, kt->title_ink);
+        gfx_draw_text_centered(b_next, "下一首 >", 19, kt->title_ink);
     } else {
         char head[96];
         snprintf(head, sizeof(head), "《%s》 · 接出下一句", p->title);
@@ -1123,6 +1211,7 @@ static void render_poem(const AppState *st) {
 /* ---------- 4. 学习成长报告 ---------- */
 static void render_report(const AppState *st) {
     study_log_load();
+    study_log_roll();
     const KidTheme *kt = kid_theme_get(st->kid_theme);
     gfx_clear(kt->page_bg);
     draw_study_topbar(st, "学习成长报告");
@@ -1164,9 +1253,11 @@ static void render_report(const AppState *st) {
     Rect pcard = {28, 400, 744, 62};
     gfx_fill_round_rect(pcard.x, pcard.y, pcard.w, pcard.h, 22, kt->key_fn_bg);
     char pb[96];
-    snprintf(pb, sizeof(pb), "当前宠物：%s  Lv.%d 【%s】   ·   星星币：%d",
+    snprintf(pb, sizeof(pb), "当前宠物：%s  Lv.%d 【%s】 · 星星币：%d",
              pet_get_name(), pet_get_level(), pet_get_title(), pet_get_stars());
-    gfx_draw_text_centered(pcard, pb, 20, kt->title_ink);
+    gfx_set_clip(pcard.x + 12, pcard.y, pcard.w - 24, pcard.h);
+    gfx_draw_text_centered(pcard, pb, 17, kt->title_ink);
+    gfx_reset_clip();
 }
 
 void study_kids_render(AppState *st) {
@@ -1179,6 +1270,7 @@ void study_kids_render(AppState *st) {
 void study_kids_handle_event(AppState *st, const TouchEvent *ev) {
     if (!ev || ev->type != TOUCH_TAP) return;
     if (rect_contains((Rect){16, 12, 108, 46}, ev->x, ev->y)) {
+        sound_fx_stop();
         st->screen = SCREEN_HUB_LEARN;
         g_toast[0] = '\0';
         st->need_redraw = 1;
@@ -1188,20 +1280,22 @@ void study_kids_handle_event(AppState *st, const TouchEvent *ev) {
     if (st->screen == SCREEN_STUDY_HANZI) {
         if (!g_hz_quiz) {
             if (rect_contains((Rect){46, 398, 136, 56}, ev->x, ev->y)) {
+                sound_fx_stop();
                 g_hz_idx = (g_hz_idx + HANZI_COUNT - 1) % HANZI_COUNT;
                 st->need_redraw = 1;
             } else if (rect_contains((Rect){198, 398, 184, 56}, ev->x, ev->y)) {
                 char key[24];
                 snprintf(key, sizeof(key), "hz_%d", g_hz_idx);
                 speak_zh(g_hanzi[g_hz_idx].ch, key);
-                study_log_add(0);
                 st->need_redraw = 1;
             } else if (rect_contains((Rect){398, 398, 214, 56}, ev->x, ev->y)) {
+                sound_fx_stop();
                 make_hanzi_quiz();
                 g_hz_quiz = 1;
                 g_toast[0] = '\0';
                 st->need_redraw = 1;
             } else if (rect_contains((Rect){628, 398, 136, 56}, ev->x, ev->y)) {
+                sound_fx_stop();
                 g_hz_idx = (g_hz_idx + 1) % HANZI_COUNT;
                 st->need_redraw = 1;
             }
@@ -1209,8 +1303,14 @@ void study_kids_handle_event(AppState *st, const TouchEvent *ev) {
             for (int i = 0; i < 4; i++) {
                 if (rect_contains((Rect){56 + i * 176, 162, 156, 178}, ev->x, ev->y)) {
                     if (i == g_hz_ans) {
-                        study_log_add(0);
-                        snprintf(g_toast, sizeof(g_toast), "答对啦！+3 星星币，继续下一题~");
+                        study_reward_roll();
+                        if (!g_hz_rewarded[g_hz_idx]) {
+                            g_hz_rewarded[g_hz_idx] = 1;
+                            study_log_add(0);
+                            snprintf(g_toast, sizeof(g_toast), "答对啦！+3 星星币，继续下一题~");
+                        } else {
+                            snprintf(g_toast, sizeof(g_toast), "答对啦！今天已打卡过，换下一题~");
+                        }
                         g_toast_ok = 1;
                         g_hz_idx = (g_hz_idx + 1) % HANZI_COUNT;
                         make_hanzi_quiz();
@@ -1227,6 +1327,7 @@ void study_kids_handle_event(AppState *st, const TouchEvent *ev) {
                 snprintf(key, sizeof(key), "hz_%d", g_hz_idx);
                 speak_zh(g_hanzi[g_hz_idx].ch, key);
             } else if (rect_contains((Rect){410, 398, 220, 56}, ev->x, ev->y)) {
+                sound_fx_stop();
                 g_hz_quiz = 0;
                 st->need_redraw = 1;
             }
@@ -1256,23 +1357,31 @@ void study_kids_handle_event(AppState *st, const TouchEvent *ev) {
     } else if (st->screen == SCREEN_STUDY_POEM) {
         if (!g_pm_quiz) {
             if (rect_contains((Rect){44, 398, 138, 56}, ev->x, ev->y)) {
+                sound_fx_stop();
                 g_pm_idx = (g_pm_idx + POEM_COUNT - 1) % POEM_COUNT;
                 st->need_redraw = 1;
             } else if (rect_contains((Rect){198, 398, 184, 56}, ev->x, ev->y)) {
                 char full[256], key[24];
-                snprintf(full, sizeof(full), "%s。%s%s%s%s",
-                         g_poems[g_pm_idx].title, g_poems[g_pm_idx].l1,
-                         g_poems[g_pm_idx].l2, g_poems[g_pm_idx].l3, g_poems[g_pm_idx].l4);
+                int n = snprintf(full, sizeof(full), "%s。%s%s%s%s",
+                                 g_poems[g_pm_idx].title, g_poems[g_pm_idx].l1,
+                                 g_poems[g_pm_idx].l2, g_poems[g_pm_idx].l3, g_poems[g_pm_idx].l4);
+                /* 若标题过长导致整诗字节超 114B（URL编码超 sound_fx 360B 路径预算），则仅朗读四句正文避免截断 */
+                if (n > 114) {
+                    snprintf(full, sizeof(full), "%s%s%s%s",
+                             g_poems[g_pm_idx].l1, g_poems[g_pm_idx].l2,
+                             g_poems[g_pm_idx].l3, g_poems[g_pm_idx].l4);
+                }
                 snprintf(key, sizeof(key), "pm_%d", g_pm_idx);
                 speak_zh(full, key);
-                study_log_add(2);
                 st->need_redraw = 1;
             } else if (rect_contains((Rect){398, 398, 214, 56}, ev->x, ev->y)) {
+                sound_fx_stop();
                 make_poem_quiz();
                 g_pm_quiz = 1;
                 g_toast[0] = '\0';
                 st->need_redraw = 1;
             } else if (rect_contains((Rect){628, 398, 128, 56}, ev->x, ev->y)) {
+                sound_fx_stop();
                 g_pm_idx = (g_pm_idx + 1) % POEM_COUNT;
                 st->need_redraw = 1;
             }
@@ -1282,8 +1391,14 @@ void study_kids_handle_event(AppState *st, const TouchEvent *ev) {
                 Rect or = {72 + c * 336, 236 + r * 68, 320, 56};
                 if (rect_contains(or, ev->x, ev->y)) {
                     if (i == g_pm_ans) {
-                        study_log_add(2);
-                        snprintf(g_toast, sizeof(g_toast), "接龙成功！+3 星星币");
+                        study_reward_roll();
+                        if (!g_pm_rewarded[g_pm_idx]) {
+                            g_pm_rewarded[g_pm_idx] = 1;
+                            study_log_add(2);
+                            snprintf(g_toast, sizeof(g_toast), "接龙成功！+3 星星币");
+                        } else {
+                            snprintf(g_toast, sizeof(g_toast), "接龙成功！换下一首继续~");
+                        }
                         g_toast_ok = 1;
                         g_pm_idx = (g_pm_idx + 1) % POEM_COUNT;
                         make_poem_quiz();
@@ -1296,6 +1411,7 @@ void study_kids_handle_event(AppState *st, const TouchEvent *ev) {
                 }
             }
             if (rect_contains((Rect){480, 398, 240, 56}, ev->x, ev->y)) {
+                sound_fx_stop();
                 g_pm_quiz = 0;
                 st->need_redraw = 1;
             }

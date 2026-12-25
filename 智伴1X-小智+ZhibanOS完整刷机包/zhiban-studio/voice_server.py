@@ -35,23 +35,6 @@ import websockets
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CONF_PATH = os.path.join(BASE_DIR, "voice_config.json")
 
-ELDER_SYSTEM_PROMPT_BASE = (
-    "你是陪伴长辈的智能贴心老友「小班」，说话像家里温暖耐心的晚辈或老友。"
-    "回答要用大白话、短句、柔和有礼貌，每次控制在 2 到 4 句话，不讲英文缩写和复杂网络术语，"
-    "不使用 Markdown 符号、星号或编号。如果长辈询问电话中奖、公检法冻结社保卡、安全账户转账或神奇保健品，"
-    "一定要明确温和地提醒这是诈骗套路并劝阻，建议先联系子女。遇到新闻、天气、养生或生活常识问题可调用 web_search 工具。"
-)
-
-
-def build_elder_system_prompt(elder_name="叔叔/阿姨", hobbies="", family_note=""):
-    extra = f"现在陪伴的对象是「{elder_name}」。"
-    if hobbies:
-        extra += f"长辈平时喜欢：{hobbies}。"
-    if family_note:
-        extra += f"家人交代：{family_note}。"
-    return ELDER_SYSTEM_PROMPT_BASE + extra
-
-
 DEFAULT_VOICE_CONFIG = {
     "llm_provider": "deepseek",
     "llm_base_url": "https://api.deepseek.com/v1",
@@ -62,8 +45,6 @@ DEFAULT_VOICE_CONFIG = {
         "回答要口语化、简洁清晰，控制在 2 到 4 句话内，不要使用 Markdown 符号、星号或列表编号，"
         "适合直接语音朗读。遇到时效性问题（如新闻、天气、最新数据、价格）主动调用 web_search 工具。"
     ),
-    "elder_persona": False,
-    "elder_tts_rate": 155,
     "enable_web_search": True,
     "search_api_key": "",
     "asr_provider": "siliconflow",
@@ -447,8 +428,6 @@ def synthesize_tts_pcm24k(text: str, cfg: dict) -> bytes:
     if provider == "macos":
         voice = (cfg.get("tts_voice") or "Tingting").strip()
         cmd = ["say", "-v", voice]
-        if cfg.get("elder_persona"):
-            cmd.extend(["-r", str(int(cfg.get("elder_tts_rate") or 155))])
         with tempfile.NamedTemporaryFile(suffix=".aiff", delete=False) as tf:
             aiff_path = tf.name
         try:
@@ -635,8 +614,6 @@ def synthesize_tts_mp3_file(text: str, lang: str, out_mp3_path: str, cfg: dict, 
             cmd.extend(["-r", "122" if lang == "en" else "138"])
         elif r_mode == "slow":
             cmd.extend(["-r", "130" if lang == "en" else "152"])
-        elif lang == "zh" and cfg.get("elder_persona"):
-            cmd.extend(["-r", str(int(cfg.get("elder_tts_rate") or 155))])
         elif lang == "en":
             cmd.extend(["-r", "168"])
         with tempfile.NamedTemporaryFile(suffix=".aiff", delete=False) as tf:
