@@ -1,6 +1,7 @@
 /* 桌面预览宿主：把 zhiban_ui 的界面渲染到本地 PPM，用于在没有机器人的情况下校验布局。
  * 构建：见 tools/build_preview.sh。不属于设备固件，不进 ARM 构建。 */
 #include "apps.h"
+#include "welcome_notice.h"
 #include "fb_gfx.h"
 #include "screensaver.h"
 #include "touch_input.h"
@@ -664,6 +665,21 @@ int main(int argc, char **argv) {
         tap(&st, 700, TOPBAR_H + 64); /* 考点闯关 */
         classical_study_render(&st);
         snprintf(path, sizeof(path), "%s/cl_quiz.ppm", outdir); finish(path);
+    }
+    if (!strcmp(what, "welcome")) {
+        new_state(&st, SCREEN_HOME);
+        st.now_ms = 10000;
+        zb_preview_home(&st, 0, 0);
+        welcome_notice_preview_show(st.now_ms, 0);
+        welcome_notice_render(&st);
+        snprintf(path, sizeof(path), "%s/welcome_5s.ppm", outdir); finish(path);
+
+        new_state(&st, SCREEN_HOME);
+        st.now_ms = 16000;
+        zb_preview_home(&st, 0, 0);
+        welcome_notice_preview_show(st.now_ms, 5500);
+        welcome_notice_render(&st);
+        snprintf(path, sizeof(path), "%s/welcome_ready.ppm", outdir); finish(path);
     }
     return 0;
 }

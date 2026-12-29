@@ -3,6 +3,7 @@
 #include "kid_theme.h"
 #include "screensaver.h"
 #include "voice_hud.h"
+#include "welcome_notice.h"
 
 #include <arpa/inet.h>
 #include <ifaddrs.h>
@@ -1441,6 +1442,7 @@ int main(int argc, char **argv) {
     game_island_init();
     wakeup_init();
     web_ctrl_init();
+    welcome_notice_init(st.now_ms);
 
     uint64_t last_sys_ms = 0;
     uint64_t last_fb_guard_ms = 0;
@@ -1628,6 +1630,10 @@ int main(int argc, char **argv) {
                 st.need_redraw = 1;
             }
 
+            if (welcome_notice_handle_event(&st, &evs[i])) {
+                continue;
+            }
+
             if (evs[i].type == TOUCH_KEY_DOWN) {
                 if (clock_alarm_is_ringing()) {
                     clock_alarm_handle_overlay(&st, -1, -1);
@@ -1745,6 +1751,7 @@ int main(int argc, char **argv) {
         }
 
         pet_float_tick(&st);
+        welcome_notice_tick(&st);
         if (screensaver_tick(&st)) {
             st.need_redraw = 1;
         }
@@ -1805,6 +1812,7 @@ int main(int argc, char **argv) {
                 voice_hud_render(st.now_ms);
             }
             clock_alarm_render_overlay(&st);
+            welcome_notice_render(&st);
             if (g_vol_osd_until_ms > 0) {
                 if (st.now_ms < g_vol_osd_until_ms) {
                     int w = gfx_width();
