@@ -516,10 +516,10 @@ def push_tts_cache(serial, tag=""):
 
 
 def stop_ui_for_flash(serial):
-    """推大文件前先禁用软看门狗并安全停掉原厂 launcher / zhiban_ui，释放 ~15MB 内存防 /tmp OOM"""
+    """推大文件前先禁用软看门狗并安全停掉已运行的 zhiban_ui/mp_cli（绝不杀原厂 launcher，防原厂固件断 USB 或重启）"""
     adb_shell(
         f"[ -x {UPGRADE}/watchdog_guard.sh ] && {UPGRADE}/watchdog_guard.sh --once 2>/dev/null; "
-        "killall mp_cli zhiban_ui launcher 2>/dev/null; "
+        "killall mp_cli zhiban_ui 2>/dev/null; "
         "sync; echo 3 > /proc/sys/vm/drop_caches 2>/dev/null; true",
         serial=serial,
         timeout=15,
